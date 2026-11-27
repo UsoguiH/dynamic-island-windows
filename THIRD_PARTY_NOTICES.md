@@ -35,3 +35,7 @@ Direct3D 11, Direct2D, DXGI and DirectComposition bindings: [Vortice.Windows](ht
 ## Velopack
 
 Installer and auto-update, by the Velopack contributors. MIT License. https://github.com/velopack/velopack
+
+## Interop.UIAutomationClient
+
+The Windows UI Automation interfaces for .NET (how Bloub reads the names of the buttons in other apps): [UIAutomation-Interop](https://github.com/Roemer/UIAutomation-Interop), MIT License, Copyright (c) 2019 Roman.

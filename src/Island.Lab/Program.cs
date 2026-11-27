@@ -56,6 +56,10 @@ static class Program
             File.WriteAllText(argv.ElementAtOrDefault(dc + 1) ?? "done.txt", OrbFilm.DoneCheck(int.TryParse(argv.ElementAtOrDefault(dc + 2), out int hz) ? hz : 120));
             return;
         }
+        // `IslandLab --auto-fixture …`: "Reel", the little app the automation is taught and tested on (dev; see Auto/Fixture)
+        if (Array.IndexOf(argv, "--auto-fixture") > 0) { Environment.ExitCode = Auto.Fixture.Run(argv); return; }
+        // `IslandLab --auto-test <result file> [name filters] [--real] [--claude]`: the automation's self-test (dev; see Auto/SelfTest)
+        if (Array.IndexOf(argv, "--auto-test") > 0) { Environment.ExitCode = Auto.SelfTest.Run(argv); return; }
         // One island at a time: launching it again (shortcut, Start menu) just opens the running one.
         _single = new Mutex(true, "IslandLab.SingleInstance", out bool first);
         // measuring: the instance just killed may still be letting go of the mutex
@@ -100,6 +104,7 @@ static class Program
         using var gpu = new Gpu(_hwnd, pw, ph, _scale);
         using var renderer = new FrameRenderer(gpu);
         _model = new IslandModel { Hwnd = _hwnd };
+        _model.Skills.Pointer = () => _cursor;   // (the same pointer the hover uses, in the island's coordinates)
         // dev: ISLAND_UPTIME=253000 starts his clock as if the island had been running that many seconds (nothing may coarsen or freeze after days)
         if (double.TryParse(Environment.GetEnvironmentVariable("ISLAND_UPTIME"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double uptime)) _model.Clock = uptime;
         // the island is a real drop target: it knows when a file comes over it, leaves, and lands (see Platform/DragDrop)
@@ -119,10 +124,13 @@ static class Program
         RegisterHotKey(_hwnd, 105, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'D'); // preview the "done" celebration
         Diag.Log("hotkey Ctrl+Alt+G (done, in the island): " + RegisterHotKey(_hwnd, 107, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G'));
         Diag.Log("hotkey Ctrl+Alt+F (file animation): " + RegisterHotKey(_hwnd, 106, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F'));
+        // "Show Bloub once": Ctrl+Alt+T starts and ends a lesson; Ctrl+Alt+End stops whatever he is doing, at once
+        // (the second one is his only while he is busy: other programs use it too, a remote desktop for one)
+        Diag.Log("hotkey Ctrl+Alt+T (teach): " + RegisterHotKey(_hwnd, 110, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'T'));
         // Auto-retract: first free key wins (Ctrl+Alt+R is often taken by other apps).
         foreach (char k in "HRJ")
             if (RegisterHotKey(_hwnd, 102, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, k)) { _retractKey = k; break; }
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => { SetReserved(false); _model.Team.Dispose(); _tray?.Dispose(); Disk.Flush(); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { SetReserved(false); Auto.AutoHost.I.Dispose(); _model.Team.Dispose(); _tray?.Dispose(); Disk.Flush(); };
 
         using var pacer = new Pacer();
         // the loop must wake on every vblank even when other apps keep the CPU busy; it uses little time per tick
@@ -180,7 +188,8 @@ static class Program
                 _model.WindowAtTop = !Bench && WindowUnderIsland();
                 if (now >= nextTopmost) { nextTopmost = now + 2; SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
                 // Our own full-screen welcome makes Windows report "busy": ignore that while it plays.
-                bool fullscreen = !Bench && _welcome == null && FullscreenAppActive();
+                // (…and when he is asking you something, he shows over anything: it cannot wait for you to look)
+                bool fullscreen = !Bench && _welcome == null && !_model.Skills.MustShow && FullscreenAppActive();
                 if (fullscreen != _model.Hidden)
                 {
                     Log($"hidden={fullscreen} reason={_lastFullscreenReason}");
@@ -206,7 +215,27 @@ static class Program
                         && !InCatchZone(_dragFrom) && Vector2.Distance(_cursor, _dragFrom) > 24;
             if (zone && _model.Catching) inside = true;   // (while the card opens under the file, it stays "over" him)
             if (zone != _inZone) { _inZone = zone; Log($"catch zone {(zone ? "on" : "off")} cursor={_cursor.X:0},{_cursor.Y:0} catching={_model.Catching}"); }
+            // he is using the mouse himself: his pointer is not yours (it opens nothing here, and his click goes through to what is underneath)
+            bool his = Environment.TickCount64 - Volatile.Read(ref Auto.InputOut.LastMouse) < 450;
+            if (his) inside = zone = false;
             SetClickThrough(!(inside || zone));
+            // while he watches or works, the island is left out of every picture of the screen (his own, above all)
+            // (not when he only acts it out: then there is nothing to look for, and a film of him must show him)
+            bool shield = Auto.AutoHost.I.Looking;
+            if (shield != _shielded)
+            {
+                _shielded = shield;
+                bool done = Auto.Win32.SetWindowDisplayAffinity(_hwnd, shield ? Auto.Win32.WDA_EXCLUDEFROMCAPTURE : 0);
+                if (!done) Log($"the island could not be left out of screen pictures (error {Marshal.GetLastWin32Error()})");
+            }
+            // Ctrl+Alt+End stops him: the shortcut is his only while there is something to stop
+            bool killKey = Auto.AutoHost.I.Busy || Auto.AutoHost.I.Due != null;
+            if (killKey != _killKey)
+            {
+                _killKey = killKey;
+                if (killKey) Log("hotkey Ctrl+Alt+End (stop him): " + RegisterHotKey(_hwnd, 111, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x23));
+                else UnregisterHotKey(_hwnd, 111);
+            }
 
             long pt0 = Stopwatch.GetTimestamp();
             _hCheck = pt0 - h0;
@@ -241,18 +270,51 @@ static class Program
                 }
                 else if (pf.Agent != null) _model.AgentAlert(pf.Agent, pf.Title, pf.Text);
             }
+            // A job starts: he goes out to do it himself (on a stage of his own, which is left out of pictures of the screen).
+            // (A lesson: he stays in, and the stage only carries what you click across the screen to him. Not over a full-screen app.)
+            if (_welcome == null && !_model.Hidden && _model.Skills.TakeStageWish() is var wish and not StageWish.None
+                && (wish == StageWish.Run ? Auto.AutoHost.I.Phase == Auto.AutoPhase.Running : Auto.AutoHost.I.Phase == Auto.AutoPhase.Teaching && (Bench || !FullscreenAppActive())))
+            {
+                var mon = mi.rcMonitor;
+                Vector2 Origin() => new((_winX - mon.Left) / _scale, (_winY - mon.Top) / _scale);
+                _model.Skills.ScreenToIsland = (x, y) => _welcome == null ? null : new Vector2((x - _winX) / _scale, (y - _winY) / _scale);
+                StartStage(mon, g => new SkillStage(g, Auto.AutoHost.I, _model.Skills, _model.Film, mon.Left, mon.Top, teach: wish == StageWish.Teach)
+                {
+                    Origin = Origin,
+                    IslandBox = () => { var o = Origin(); return (o.X + IslandModel.CX - _model.W.Value / 2, o.Y + _model.Top, _model.W.Value, _model.H.Value); },
+                    Bump = v => { _model.Press.Snap(1 - v / 2200f); _model.Press.To(1, Motion.SpringSpec.Bounce); },
+                }, () => _model.Skills.StageLanded(_model), bloubOut: wish == StageWish.Run);
+                if (!Auto.AutoHost.Pretend && !Auto.Win32.SetWindowDisplayAffinity(_welcome!.Value.hwnd, Auto.Win32.WDA_EXCLUDEFROMCAPTURE))
+                    Log($"his stage could not be left out of screen pictures (error {Marshal.GetLastWin32Error()})");
+                _stageSolid = false; _stageHanded = false;
+                _model.Skills.StageStarted(wish);
+            }
             long st0 = Stopwatch.GetTimestamp();
             _hUpdate = pt1 - pt0; _hRender = st0 - pt1;
             if (_welcome != null)
             {
                 var (w, _, _, landed) = _welcome.Value;
                 var sp = new Vector2((p.X - mi.rcMonitor.Left) / _scale, (p.Y - mi.rcMonitor.Top) / _scale);
+                _stageCursor = sp;
+                // his question's buttons take a click; everywhere else the stage lets it through
+                if (w is SkillStage asking)
+                {
+                    bool solid = asking.HitTest(sp);
+                    if (solid != _stageSolid)
+                    {
+                        _stageSolid = solid;
+                        long ex = GetWindowLongPtrW(_welcome.Value.hwnd, GWL_EXSTYLE);
+                        SetWindowLongPtrW(_welcome.Value.hwnd, GWL_EXSTYLE, (nint)(solid ? ex & ~WS_EX_TRANSPARENT : ex | WS_EX_TRANSPARENT));
+                    }
+                }
                 if (_fakeCursor is { } fk && now >= fk.At) sp = new Vector2((_winX - mi.rcMonitor.Left) / _scale + fk.P.X, (_winY - mi.rcMonitor.Top) / _scale + fk.P.Y);   // (dev: ISLAND_CURSOR is the stage's pointer too)
                 w.Frame(dt, sp);
                 // ISLAND_STAGESHOT="0.9,1.6,2.7:C:\out\intro": saves the stage's own frame at those moments (to check a scene without filming the screen)
                 if (_stageShots is { } ss && _stageShot < ss.Times.Length && w.Clock >= ss.Times[_stageShot])
                     Shot.Save(_welcome.Value.gpu, $"{ss.Prefix}{_stageShot++}.png");
-                if (w.Landed) { EndWelcome(); landed(); }
+                // (back in the island, he is the island's again; the stage may stay a moment for what is still in the air)
+                if (w.Handed && !_stageHanded) { _stageHanded = true; landed(); }
+                if (w.Landed) { bool told = _stageHanded; _stageHanded = false; EndWelcome(); if (!told) landed(); }
             }
             _hStage = Stopwatch.GetTimestamp() - st0;
             _hWait = _hMsg = 0;
@@ -321,6 +383,9 @@ static class Program
     }
 
     static (StageScene scene, Gpu gpu, nint hwnd, Action landed)? _welcome;
+    static bool _stageHanded;
+    static bool _shielded, _stageSolid, _killKey;
+    static Vector2 _stageCursor;
     static bool _dragging, _heldBefore;
     static Vector2 _dragFrom;
     static bool _inZone;
@@ -416,6 +481,12 @@ static class Program
                         case "leave": _model.DragLeft(); break;
                         case "land": if (_demoHeld is { } held) _model.DropLanded(held, new Vector2(IslandModel.CX + 150, _model.Top + 150)); break;
                         case "ask": _model.Team.NewAgentWith(_model, arg.Split('|').ToList()); break;
+                        case "skill": Auto.AutoHost.I.Demo(arg); break;       // "Show Bloub once", acted out: teach, think, recipe, risky, run, ask, done, failed, due, soon
+                        case "skills": OnTray(Tray.Command.Skills); break;
+                        case "type": foreach (char ch in arg) OnChar(ch); break;   // (into the field that has the keyboard, as if typed)
+                        case "enter": OnChar((char)13); break;
+                        case "esc": OnChar((char)27); break;
+                        case "skillrun": if (Auto.SkillStore.Get(arg) is { } taught) Auto.AutoHost.I.Run(taught); break;   // (really runs a saved skill)
                     }
                 }));
             }
@@ -479,6 +550,11 @@ static class Program
             if (p[0] != "catch") _demoPlan.Add((_model.Clock + 1.1, () => _model.DropLanded(what, new Vector2(IslandModel.CX + 150, _model.Top + 170))));
         }
         else if (p[0] == "pocket") { _model.SetMode(Mode.Full); _model.Act("tab:pocket"); }
+        // "Show Bloub once" without the mouse: ISLAND_DEMO="skill:teach" (or think, recipe, run, ask, done, failed, due: a pretend lesson
+        // in that state), "skills" (the tab), "skillrun:<id>" (really runs a saved skill)
+        else if (p[0] == "skill") Auto.AutoHost.I.Demo(p.Length > 1 ? p[1] : "recipe");
+        else if (p[0] == "skills") OnTray(Tray.Command.Skills);
+        else if (p[0] == "skillrun" && Auto.SkillStore.Get(string.Join(":", p[1..])) is { } saved) Auto.AutoHost.I.Run(saved);
         // the same through Windows' own drag-and-drop interface (no mouse): "oledrop:<path>" enters and drops, "oleleave:<path>" enters and leaves
         else if (p[0] is "oledrop" or "oleleave")
         {
@@ -590,8 +666,12 @@ static class Program
             case (char)22:                                      // Ctrl+V
                 if (Shell.GetClipboard(_hwnd) is { } clip) f.Insert(clip);
                 break;
-            case (char)13: _model.Team.Submit(_model, f); break;
-            case (char)27: if (f == _model.Tabs.TaskField) f.Clear(); _model.FocusField(null); break;
+            case (char)13: if (f == _model.Skills.Field) _model.Skills.FillGo(_model); else _model.Team.Submit(_model, f); break;
+            case (char)27:
+                if (f == _model.Skills.Field) { _model.Skills.FillCancel(_model); break; }
+                if (f == _model.Tabs.TaskField) f.Clear();
+                _model.FocusField(null);
+                break;
             default:
                 if (ch >= ' ' && !ctrl) f.Insert(ch.ToString());
                 break;
@@ -638,7 +718,7 @@ static class Program
     }
 
     /// <summary>Opens a full-screen click-through stage where Bloub leaves the island for a moment.</summary>
-    static void StartStage(RECT mon, Func<Gpu, StageScene> make, Action landed)
+    static void StartStage(RECT mon, Func<Gpu, StageScene> make, Action landed, bool bloubOut = true)
     {
         var hwnd = CreateOverlay("Island Stage");
         int w = mon.Right - mon.Left, h = mon.Bottom - mon.Top;
@@ -652,8 +732,11 @@ static class Program
         scene.Target = () => (new Vector2((_winX - mon.Left) / _scale + _model.Face.X.Value, (_winY - mon.Top) / _scale + _model.Face.Y.Value),
                               11f * _model.Face.Size.Value);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        _model.Welcoming = true; // Bloub is out of the island
-        _model.Face.Opacity.Snap(0);
+        if (bloubOut)
+        {
+            _model.Welcoming = true; // Bloub is out of the island
+            _model.Face.Opacity.Snap(0);
+        }
         _welcome = (scene, gpu, hwnd, landed);
         Diag.Log($"stage start {scene.GetType().Name}");
     }
@@ -788,6 +871,11 @@ static class Program
             case Tray.Command.Preview: _model.Team.DoneDemo(_model); break;
             case Tray.Command.Intro: _replayWelcome = true; break;
             case Tray.Command.File: _model.FileDropped("Holiday film.mp4"); break;
+            case Tray.Command.Teach: _model.Skills.Teach(_model); break;
+            case Tray.Command.Skills:
+                if (_model.Hidden) { _model.Hidden = false; _model.Visibility.To(1); }
+                _model.Tabs.Pin("skills"); _model.SetMode(Mode.Full); _model.Act("tab:skills");
+                break;
         }
     }
 
@@ -798,6 +886,12 @@ static class Program
             var cmd = _tray.Handle(msg, lParam);
             if (cmd != Tray.Command.None) OnTray(cmd);
             if (msg == Tray.WM_TRAY) return 0;
+        }
+        // his stage: a click on one of his question's answers
+        if (_welcome is { } stage && hwnd == stage.hwnd && msg is WM_LBUTTONDOWN or WM_LBUTTONUP or WM_RBUTTONUP)
+        {
+            if (msg == WM_LBUTTONUP && stage.scene is SkillStage question) question.Click(_stageCursor);
+            return 0;
         }
         switch (msg)
         {
@@ -870,6 +964,8 @@ static class Program
             case 105: _model.Team.DoneDemo(_model); break;             // (Ctrl+Alt+D: what a finished session now plays)
             case 106: _model.FileDropped("Holiday film.mp4"); break; // preview the file animation
             case 107: _model.Team.DoneDemo(_model); break;             // "done", shown in the island itself: the film's Finished
+            case 110: _model.Skills.Teach(_model); break;                // Ctrl+Alt+T: show him once (again: the lesson is over)
+            case 111: Auto.AutoHost.I.Stop(); break;                     // Ctrl+Alt+End: he stops, whatever he is doing
             case 101:
                 SetReserved(!_model.ReserveMode);
                 _model.ShowInfo(_model.ReserveMode ? "Reserved bar" : "Floating",

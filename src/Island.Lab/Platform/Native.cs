@@ -93,6 +93,7 @@ internal static unsafe partial class Native
     [DllImport("user32")] public static extern nint SetWindowLongPtrW(nint hwnd, int index, nint value);
     [DllImport("user32")] public static extern bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
     [DllImport("user32")] public static extern bool RegisterHotKey(nint hwnd, int id, uint mods, uint vk);
+    [DllImport("user32")] public static extern bool UnregisterHotKey(nint hwnd, int id);
     [DllImport("user32")] public static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32")] public static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32")] public static extern nint GetForegroundWindow();

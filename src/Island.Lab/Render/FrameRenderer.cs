@@ -284,6 +284,9 @@ public sealed class FrameRenderer : IDisposable
                 Prof.Stop(ctx == null ? "  probe team" : "  draw team", pb);
                 c.PopLayer();
             }
+            // "Show Bloub once": the far side of his ring of moons goes behind him
+            bool moons = Scenes.SkillMoonsAny(m);
+            if (moons) { c.PushLayer(1, clip, bodyBox, bodyKey); Scenes.SkillMoonsPass(c, m, front: false); c.PopLayer(); }
             if (bop > 0.01f)
             {
                 // He stays inside the island while it changes shape: when an edge closes in faster than he moves
@@ -324,6 +327,9 @@ public sealed class FrameRenderer : IDisposable
                     c.Text(line, bx + tw / 2, by + 4, 12, Canvas.WhiteA(bop), Vortice.DirectWrite.FontWeight.SemiBold, 0.5f);
                 }
             }
+
+            // (…and the near side, the goals' bullets and his tick in front)
+            if (moons) { c.PushLayer(1, clip, bodyBox, bodyKey); Scenes.SkillMoonsPass(c, m, front: true); c.PopLayer(); }
 
             // describing a tab: the line he becomes, the ✓ stamp, the ring, the confetti, the chip flying into the bar
             if (m.Mode == Mode.Full && m.Visibility.Value > 0.01f)

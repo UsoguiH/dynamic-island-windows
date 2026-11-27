@@ -23,6 +23,7 @@ public static partial class Scenes
             case Mode.Command: Command(c, m, x0, y0, w, h); break;
             case Mode.Gallery: Gallery(c, m, x0, y0, w, h); break;
             case Mode.Agents: m.Team.DrawScene(c, m, x0, y0, w, h); break;
+            case Mode.Skill: Skill(c, m, x0, y0, w, h); break;
             case Mode.Dormant: m.Team.DrawPill(c, m, x0, y0, w, h); break;
         }
     }
@@ -284,6 +285,7 @@ public static partial class Scenes
             case "notes": NotesPanel(c, m, px, py, pw, ph); break;
             case "downloads": DownloadsPanel(c, m, px, py, pw, ph); break;
             case "pocket": PocketPanel(c, m, px, py, pw, ph); break;
+            case "skills": SkillsPanel(c, m, px, py, pw, ph); break;
             case "clocks": ClocksPanel(c, m, px, py, pw, ph); break;
             case "network": NetworkPanel(c, m, px, py, pw, ph); break;
             case "battery": BatteryPanel(c, m, px, py, pw, ph); break;

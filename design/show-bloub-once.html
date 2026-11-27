@@ -260,7 +260,6 @@ const snap = (s, v) => { s.x = s.t = v; s.v = 0; };
 /* ---------- the island ---------- */
 const ISL = {
   hello: { w: 336, h: 150, r: 58, ox: 222, oy: 62, oR: 34 },   // room for the hello: he drifts left and his hands come out
-  drop: { w: 300, h: 142, r: 54, ox: 98, oy: 62, oR: 30 },       // room for the file: he becomes the box, and the paper comes in from the desktop
   welcome: { w: 560, h: 84, r: 26, ox: 42, oy: 42, oR: 22 },    // the app's welcome island
   dormant: { w: 236, h: 46, r: 23, ox: 28, oy: 23, oR: 13 },
   teach:   { w: 480, h: 88, r: 44, ox: 66, oy: 44, oR: 29 },
@@ -979,23 +978,6 @@ const SCENES = [
   tl.call(() => {}, j + 3.1);
 } },
 
-/* 7 ─ In the app: a file is dropped on the island. The film's file state and Finished, played inside the island at its real size */
-{ name: 'File drop', setup() {}, build(tl) {
-  const gb = REF.done.bg[REF.done.bg.length - 1];
-  tl.call(() => { cap('In the app: a file is dragged to the island, and the island opens up for it.'); setIsland('drop'); setExpr('attentive'); }, .25); tl.to(C, { dormant: 0 }, .2, 'o2', .25);
-  const f0 = 1.05;                                                 // "the file", frame for frame
-  tl.call(blink, f0 - .07);
-  tl.call(() => { cap('He opens a slot, the file is dropped in, and he swallows it.'); O.ref = { id: 'file', t: FILE0 }; }, f0);
-  tl.run((e) => { if (O.ref) O.ref.t = lerp(FILE0, FILE1, e); }, FILE1 - FILE0, 'lin', f0);
-  const d0 = f0 + FILE1 - FILE0;                                   // "Finished", frame for frame
-  tl.call(() => { cap('Finished: the green light comes on, the blue drains out of him, and his eyes roll back in.'); O.ref = { id: 'done', t: -BRIDGE }; }, d0);
-  tl.run((e) => { if (O.ref) O.ref.t = lerp(-BRIDGE, DONE1, e); }, DONE1 + BRIDGE, 'lin', d0);
-  const h0 = d0 + BRIDGE + DONE1;
-  tl.call(() => { O.ref = null; O.ox = DEND[0] * O.R; O.oy = DEND[1] * O.R; Object.assign(O.bdg, { c: GREEN, r: gb[3] * 1.12, k: 1, g: null, gk: 0, x: gb[1], y: gb[2] }); O.ex = EXPR.rest; snapGaze(); O.bt = T - .072; cap('Then the island closes again, with the green light still on for a moment.'); }, h0);
-  tl.call(() => setIsland('dormant'), h0 + .5); tl.to(O, { ox: 0, oy: 0 }, .45, 'o3', h0 + .5); tl.to(C, { dormant: 1 }, .3, 'o2', h0 + .8);
-  tl.call(() => tw(O.bdg, 'k', 0, .25, 'i2'), h0 + 2.0);
-  tl.call(() => {}, h0 + 3.0);
-} },
 ];
 
 /* ---------- player ---------- */
@@ -1010,7 +992,7 @@ function play(i, all, keep) {
 }
 function frame(dt) {
   T += dt;
-  if (window.APP) { A.o = 0; if (tl && tl.t > tl.dur + .6) { window.APPi = (window.APPi + 1) % 2; play([0, 6][window.APPi], false, window.APPi === 1); } }   // the in-app preview: first open, then a file drop, on a loop
+  if (window.APP) { A.o = 0; if (tl && tl.t > tl.dur + .6) play(0, false); }   // the in-app preview: the first open, on a loop
   if (window.SHOW && O.ref) { const r = O.ref; r.t += dt;       // the film states on their own, on a loop
     if (r.id === 'greet' && r.t > GREET1 + 1) r.t = 0; else if (r.id === 'file' && r.t >= FILE1) O.ref = { id: 'done', t: -BRIDGE }; else if (r.id === 'done' && r.t > DONE1 + 1.2) O.ref = { id: 'file', t: FILE0 }; }
   if (tl) { tl.step(dt); if (tl.t > tl.dur + .15 && chain && cur < SCENES.length - 1) play(cur + 1, true, true); }
@@ -1041,7 +1023,7 @@ if (qs.has('grid')) {      // every film frame of one state, tiled at half size,
 } else if (qs.has('show')) {
   resetAll(); for (const n of el.stage.children) if (n !== cv && !n.contains(cv)) n.style.visibility = 'hidden'; el.stage.style.background = '#000'; const p = { x: 800, y: 430 }; O.free = true; O.home = () => p; O.R = 120; tl = null;
   window.SHOW = qs.get('show'); O.ref = window.SHOW === 'greet' ? { id: 'greet', t: 0 } : { id: 'file', t: FILE0 };
-} else if (qs.has('app')) { window.APP = true; window.APPi = qs.get('app') === 'file' ? 1 : 0; play([0, 6][window.APPi], false); if (qs.has('t')) { const n = Math.round(+qs.get('t') * 120); for (let i = 0; i < n; i++) frame(1 / 120); paused = true; }   // ?app=1 plays it; &t= freezes it for a check
+} else if (qs.has('app')) { window.APP = true; play(0, false); if (qs.has('t')) { const n = Math.round(+qs.get('t') * 120); for (let i = 0; i < n; i++) frame(1 / 120); paused = true; }   // ?app=1 plays it; &t= freezes it for a check
 } else if (qs.has('play')) { play(+qs.get('play'), true);
 } else if (qs.has('ref')) { resetAll(); for (const n of el.stage.children) if (n !== cv && !n.contains(cv)) n.style.visibility = 'hidden'; el.stage.style.background = '#000'; const p = { x: +qs.get('x') || 800, y: +qs.get('y') || 450 }; O.free = true; O.home = () => p; O.R = 115; tl = null; frame(1 / 120); O.ref = { id: qs.get('ref'), t: +qs.get('t') || 0 }; paused = true; draw(); } else
 if (qs.has('s')) {             // ?s=2&t=3.5 freezes scene 2 at 3.5 s (for checking a single frame)

@@ -10,7 +10,7 @@ namespace Island.Lab.Platform;
 public sealed class Tray : IDisposable
 {
     public const uint WM_TRAY = 0x8002; // WM_APP + 2
-    public enum Command { None, Open = 1, Agents, Usage, Startup, Quit, Preview, Intro, File }
+    public enum Command { None, Open = 1, Agents, Usage, Startup, Quit, Preview, Intro, File, Teach, Skills }
 
     readonly nint _hwnd, _icon;
     readonly uint _taskbarCreated;
@@ -64,6 +64,9 @@ public sealed class Tray : IDisposable
         AppendMenuW(menu, 0, (nuint)Command.Open, "Open dashboard");
         AppendMenuW(menu, 0, (nuint)Command.Agents, "Agents");
         AppendMenuW(menu, 0, (nuint)Command.Usage, "Usage && limits");
+        AppendMenuW(menu, 0x800 /* MF_SEPARATOR */, 0, null);
+        AppendMenuW(menu, 0, (nuint)Command.Teach, Auto.AutoHost.I.Phase == Auto.AutoPhase.Teaching ? "Stop watching\tCtrl+Alt+T" : "Show Bloub once\tCtrl+Alt+T");
+        AppendMenuW(menu, 0, (nuint)Command.Skills, "Skills");
         AppendMenuW(menu, 0x800 /* MF_SEPARATOR */, 0, null);
         AppendMenuW(menu, 0, (nuint)Command.Preview, "Play the \"done\" animation");
         AppendMenuW(menu, 0, (nuint)Command.Intro, "Replay the intro");

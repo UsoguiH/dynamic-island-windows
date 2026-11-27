@@ -38,6 +38,11 @@ public abstract class StageScene : IDisposable
     public Func<(Vector2 pos, float radius)> Target = () => (Vector2.Zero, 11);
     /// <summary>Set when Bloub is back in the island: the host closes the stage.</summary>
     public bool Landed { get; protected set; }
+    /// <summary>
+    /// He is back in the island and the island's own again, but the stage stays up a moment for what is still in the
+    /// air (confetti). The host tells the island once, and closes the stage when <see cref="Landed"/> follows.
+    /// </summary>
+    public bool Handed { get; protected set; }
 
     protected StageScene(Gpu gpu)
     {
@@ -52,11 +57,22 @@ public abstract class StageScene : IDisposable
         _shadow = Ctx.CreateRadialGradientBrush(new RadialGradientBrushProperties(Vector2.Zero, Vector2.Zero, 1, 1), stops);
     }
 
+    /// <summary>
+    /// Nothing on the stage is moving, and it is to be drawn only this many times a second (0: every frame, as a
+    /// stage that plays for a few seconds wants). A stage that stays up for a long job draws itself when there is
+    /// something to see: a whole screen redrawn every frame for nothing is paid for by whatever else is running.
+    /// </summary>
+    protected virtual float RestRate => 0;
+    protected bool ParticlesAlive => _parts.Count > 0 || _ripples.Count > 0;
+    double _drawnAt = -10;
+
     public void Frame(float dt, Vector2 cursor)
     {
         T += dt;
         Update(dt, cursor);
         StepParticles(dt);
+        if (RestRate > 0 && T - _drawnAt < 1 / RestRate) return;
+        _drawnAt = T;
         Gpu.BeginFrame();
         Ctx.BeginDraw();
         Ctx.Transform = Matrix3x2.Identity;

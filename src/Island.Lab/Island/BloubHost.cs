@@ -138,7 +138,9 @@ public sealed class BloubHost
         if (!reacting && m.HoverHit == "bloub") (state, mood) = (BloubState.Wide, BloubExpressionId.Curieux);
 
         // Idle fidgets: every few seconds a small spontaneous gesture, so he never looks frozen.
-        if (!reacting && state == BloubState.Idle && m.Mode != Mode.Gallery && now >= _nextFidget)
+        // (while he is being taught, thinking a lesson over or working, he has his mind on it: no idle winks or swirls)
+        if (m.Mode == Mode.Skill && _nextFidget < now + 3) _nextFidget = now + 3;
+        if (!reacting && state == BloubState.Idle && m.Mode != Mode.Gallery && m.Mode != Mode.Skill && now >= _nextFidget)
         {
             var f = Fidgets[_rng.Next(Fidgets.Length)];
             React(f.s, now, f.secs, f.mood);
@@ -179,6 +181,18 @@ public sealed class BloubHost
         // asking the New agent form's questions: a face for each
         Mode.Agents when m.Team.FormMood(m) is { } asking => (BloubState.Idle, asking),
         Mode.Full or Mode.Agents => (BloubState.Idle, BloubExpressionId.Neutre),
+        // being taught he pays attention; thinking it over; asking; pleased with a job done
+        Mode.Skill => m.Skills.View switch
+        {
+            SkillView.Teach => (BloubState.Idle, BloubExpressionId.Attentif),
+            // (thinking it over he keeps his face, as in the study: he looks up and away while his moons spin)
+            SkillView.Think => (BloubState.Idle, BloubExpressionId.Attentif),
+            SkillView.Fill => (BloubState.Idle, BloubExpressionId.Curieux),
+            SkillView.Ask or SkillView.Due => (BloubState.Exclaim, BloubExpressionId.Surpris),
+            // (done: his own resting face; the joy is in the spin, the tick and the confetti)
+            SkillView.Done => Auto.AutoHost.I.Result?.Ok == false ? (BloubState.Idle, BloubExpressionId.Bof) : (BloubState.Idle, BloubExpressionId.Neutre),
+            _ => (BloubState.Idle, BloubExpressionId.Curieux),
+        },
         // Peeking out of the folded line: curious about the cursor.
         _ when m.Peeking => (BloubState.Idle, BloubExpressionId.Curieux),
         // Dormant: falls asleep after a while without attention; wakes curious on hover.

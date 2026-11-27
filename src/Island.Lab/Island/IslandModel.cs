@@ -5,7 +5,7 @@ using Island.Lab.Render;
 
 namespace Island.Lab.Island;
 
-public enum Mode { Dormant, Media, Focus, Split, Alert, Expanded, Full, Command, Gallery, Agents }
+public enum Mode { Dormant, Media, Focus, Split, Alert, Expanded, Full, Command, Gallery, Agents, Skill }
 public enum AlertKind { Welcome, ClaudePermission, Allowed, Info, Agent, Drop, File }
 
 public sealed record Song(string Title, string Artist, uint C0, uint C1, float Length);
@@ -158,6 +158,9 @@ public sealed class IslandModel
     public readonly BloubHost Bloub = new();
     /// <summary>The Claude Code agents, embodied as a team of coloured Bloubs.</summary>
     public readonly AgentTeam Team = new();
+    /// <summary>"Show Bloub once": a job you showed him one time, which he can do again by himself.</summary>
+    public readonly SkillsUi Skills = new();
+    (float W, float H, float R) _skillSize;
     /// <summary>Your Claude Code usage (tokens, limit window, activity) from local transcripts.</summary>
     public readonly ClaudeUsage Usage = new();
     /// <summary>Your real 5-hour, weekly and Fable plan limits.</summary>
@@ -246,6 +249,7 @@ public sealed class IslandModel
     {
         Mode.Dormant => (232 + (Pocket.Count > 0 ? Scenes.PocketBadgeW : 0), 36, 18),   // (a little wider when he holds something: the count sits beside him)
         Mode.Agents => Team.Size,
+        Mode.Skill => Skills.Size,
         Mode.Media => (296, 36, 18),
         Mode.Focus => (252, 36, 18),
         Mode.Split => (256, 36, 18),
@@ -523,7 +527,14 @@ public sealed class IslandModel
     }
 
     bool WillRetract(Mode m) => !Welcoming && RetractMode && WindowAtTop && !Hovered &&
-                                m is Mode.Dormant or Mode.Media or Mode.Focus or Mode.Split;
+                                (m is Mode.Dormant or Mode.Media or Mode.Focus or Mode.Split || m == Mode.Skill && Skills.Tucks);
+
+    /// <summary>From the folded line he looks out for a moment (he saw what you did).</summary>
+    public void PeekNow(float seconds)
+    {
+        if (!Retracted || Hovered) return;
+        _peekUntil = Clock + seconds; _peekCooldown = 0;
+    }
 
     public void ShowAlert(AlertKind kind)
     {
@@ -591,6 +602,7 @@ public sealed class IslandModel
             Mode.Full => (0x5E5CE6u, 0.22f),
             Mode.Gallery => (0xBF5AF2u, 0.32f),
             Mode.Agents => (0x5E5CE6u, 0.2f),
+            Mode.Skill => (0x3B82F6u, 0.26f),
             _ => (0xFFFFFFu, 0f),
         };
         SetGlow(glow, a);
@@ -637,7 +649,9 @@ public sealed class IslandModel
         if (Mode == Mode.Agents && Team.KeepsOpen) _outTime = 0;
         // …and while Bloub builds a tab you described (Cancel or Esc leave)
         if (Mode == Mode.Full && Maker.KeepsOpen) _outTime = 0;
-        if (Mode is not (Mode.Agents or Mode.Full)) Focused = null;
+        // …and while he is being taught, is doing a job, or is asking you something
+        if (Mode == Mode.Skill && Skills.KeepsOpen) _outTime = 0;
+        if (Mode is not (Mode.Agents or Mode.Full or Mode.Skill)) Focused = null;
 
         HoverGrow.To(Hovered && Mode == Mode.Dormant ? 1 : 0);
         // Hover opens the island (short intent delay so passing over Chrome's tabs doesn't trigger it).
@@ -652,7 +666,7 @@ public sealed class IslandModel
         else if (Mode == Mode.Alert && Alert is AlertKind.Welcome or AlertKind.Info && _hoverTime > HoverIntent) SetMode(Mode.Full);
         else if (Mode == Mode.Alert && Alert == AlertKind.Agent && _hoverTime > HoverIntent) OpenTeam(AlertAgent);
         else if (Mode == Mode.Expanded && _enteredThisMode && _outTime > LeaveGrace) SetMode(Base);
-        else if (Mode is Mode.Full or Mode.Gallery or Mode.Agents && _enteredThisMode && _outTime > LeaveGrace) SetMode(Base);
+        else if (Mode is Mode.Full or Mode.Gallery or Mode.Agents or Mode.Skill && _enteredThisMode && _outTime > LeaveGrace) SetMode(Base);
         else if (Mode == Mode.Alert)
         {
             if (!Hovered) _alertTime += dt;
@@ -675,6 +689,16 @@ public sealed class IslandModel
             if (size != _teamSize && (ModeTime > 0.05f || W.Target != size.W || H.Target != size.H)) { W.To(size.W, SpringSpec.Island); H.To(size.H, SpringSpec.Island, 0.03f); R.To(size.R, SpringSpec.Island); }
             _teamSize = size;
         }
+
+        // his lesson, his card, his run, his question: each has its own size
+        if (Mode == Mode.Skill && !Retracted)
+        {
+            var size = Skills.Size;
+            // (asked for once per change: the height follows the width a moment later, and asking again would start that wait over)
+            if (size != _skillSize) { W.To(size.W, SpringSpec.Island); H.To(size.H, SpringSpec.Island, 0.03f); R.To(size.R, SpringSpec.Island); }
+            _skillSize = size;
+        }
+        else _skillSize = default;
 
         // Auto-retract: with a window under the island, base states shrink into a thin line at the
         // screen edge. Hovering the line (or any alert/expanded state) brings Bloub back out.
@@ -731,6 +755,7 @@ public sealed class IslandModel
             Mode.Dormant => (left + 21, Top + h / 2, 1f + 0.08f * HoverGrow.Value),
             // in the New agent form he sits beside the question, large: he is the one asking
             Mode.Agents => Team.FormFace is { } seat ? (left + seat.X, Top + seat.Y, seat.Size) : (left + 26, Top + 24, 0.95f),
+            Mode.Skill => Skills.Seat is { } at ? (left + at.X, Top + at.Y, at.Size) : (left + 30, Top + h / 2, 1f),
             Mode.Media or Mode.Focus or Mode.Split => (left + 22, Top + h / 2, 0.95f),
             // holding a file over him, and just after: he is big, in the middle of the card
             Mode.Alert when Alert is AlertKind.Drop or AlertKind.File => (CX, Top + Scenes.DropFaceY, Scenes.DropFaceR / 11f),
@@ -776,6 +801,10 @@ public sealed class IslandModel
         else if (Mode == Mode.Alert && Alert == AlertKind.File && DroppedShownAt > 0) SetGlow(RowNote != null || Dropped.Count > 0 ? 0x30D158u : 0x0A84FFu, 0.3f);
         else if (Mode == Mode.Agents)
             SetGlow(Team.View == TeamView.Focus && Team.Selected != null ? Team.Selected.StatusColor : 0x5E5CE6u, Team.View == TeamView.Focus ? 0.34f : 0.2f);
+        // watching you: red, as a recording is; asking you: orange; otherwise his blue
+        else if (Mode == Mode.Skill)
+            SetGlow(Skills.View == SkillView.Ask ? 0xFF9F0Au : Skills.View == SkillView.Teach ? 0xFF453Au : Skills.View == SkillView.Done && SkillsUi.Host.Result?.Ok == true ? 0x30D158u : 0x3B82F6u,
+                    Skills.View == SkillView.Ask ? 0.5f : 0.28f);
         Face.Step(dt);
         var p = Prof.Start();
         Tabs.Update(this, dt);
@@ -783,6 +812,7 @@ public sealed class IslandModel
         Maker.Update(this, dt);
         Prof.Stop("upd maker", p); p = Prof.Start();
         Team.Update(this, dt);
+        Skills.Update(this, dt);
         Prof.Stop("upd team", p); p = Prof.Start();
         WatchLimits();
         DeliverDone();
@@ -872,6 +902,7 @@ public sealed class IslandModel
         var parts = id.Split(':');
         if (parts[0] == "mk") { Maker.Act(this, parts); return; }
         if (Mode == Mode.Full && parts[0] != "tf") FocusField(null);
+        if (Skills.Act(this, parts)) return;
         if (Team.Act(this, parts)) return;
         if (ActPocket(parts)) return;
         if (ActTabs(parts)) return;

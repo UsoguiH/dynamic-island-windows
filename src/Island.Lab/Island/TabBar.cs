@@ -60,6 +60,7 @@ public sealed class TabBar
         new("notes",     "Notes",     '', 0xFFD60A, "Quick notes, kept"),
         new("clipboard", "Clipboard", '', 0xBF5AF2, "Recent copies"),
         new("pocket",    "Pocket",    '\uE7B8', 0x4FA8E8, "What you gave Bloub to hold"),
+        new("skills",    "Skills",    '\uE945', 0x3B82F6, "Jobs Bloub learned by watching you"),
         new("downloads", "Downloads", '', 0x0A84FF, "Latest downloads"),
         new("clocks",    "Clocks",    '', 0x64D2FF, "World time"),
         new("network",   "Network",   '', 0x30D158, "Live up/down speed"),
@@ -282,6 +283,16 @@ public sealed class TabBar
             GlowColor = def.Color;
             ShrugAt = -10; _shrugHop1 = _shrugHop2 = -1;
         }
+        Save();
+    }
+
+    /// <summary>A tab joins your bar because it now has something in it (he learned a skill). Does nothing when it is there, or the bar is full.</summary>
+    public void Pin(string id)
+    {
+        if (Enabled.Contains(id) || Enabled.Count >= MaxTabs || Catalogue.All(d => d.Id != id)) return;
+        Enabled.Add(id);
+        var s = this[id];
+        s.Placed = false; s.A.Snap(1); s.On.Snap(1); s.Fill.Snap(1);
         Save();
     }
 
