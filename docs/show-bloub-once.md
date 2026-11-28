@@ -175,8 +175,14 @@ Last updated 2026-11-27. Built and wired into the real island; nothing is commit
   step he is on.
 - **A question**: a bubble beside him with Allow once / Always for this skill / Skip / Stop, and the island glows
   orange. He waits for as long as it takes (the PC may sleep meanwhile).
-- **Stop**: Ctrl+Alt+End, at any time (the shortcut is his only while he is busy). Touching the mouse or keyboard
-  pauses him; he goes on when you stop.
+- **Stop**: Ctrl+Alt+End, at any time (the shortcut is his only while he is busy).
+- **Your hands and his**: most of what he does he presses through the app itself, and for that he does not need
+  your mouse or keyboard: you can watch, move the mouse, or work in another window, and he goes on. He waits for
+  you ("You took over. I'll go on when you stop") in two cases only: you press a key or click in the very window he
+  is working in; or he needs the real mouse or keyboard himself (a painted button, real typing, a shortcut, a game)
+  and your hand is on them. After a key or a click he waits 4 s of stillness, after the mouse only moved 1.5 s,
+  then starts that step again. (Before, any 28 pixels of mouse movement paused any step: the first real try sat
+  54 s on a step that only pressed "Send" through the browser.)
 - **Done**: the film's Finished plays on him where he stands (the green light), he streaks home, the circles go
   back into orbit around him, he spins once, a tick lands on his shoulder and confetti falls from the island. Then
   "5 steps · 12 s · 1 surprise handled", Run again, Every day (at the time of day you pressed it). A job that went
@@ -208,9 +214,9 @@ ISLAND_DEMO="script:0=skill teach;7.6=act sk:stop;14.5=act sk:do" IslandLab --sh
 
 ### What is checked, and how
 
-`IslandLab --auto-test <result file>`: 47 tests against a real little app in its own process, none of which touch
-the mouse, the keyboard or the window in front. All 47 pass (last run: 2026-11-27, with a full-screen game open
-beside it). One of them, the real listening hooks, nudges the pointer one pixel and back: it is held back while you
+`IslandLab --auto-test <result file>`: 48 tests against a real little app in its own process, none of which touch
+the mouse, the keyboard or the window in front. All 48 pass (2026-11-28: in the full run, made while the PC was in use, two were knocked over when the test app's
+window got minimized and passed when run again, twice; the hooks test was held back and passed the day before). One of them, the real listening hooks, nudges the pointer one pixel and back: it is held back while you
 are using the PC, like the tests that take the mouse, and runs when the PC has been left alone for 20 s. What a test
 teaches or runs does not depend on what you have in front (before that was fixed, every lesson test took the test
 app for a game because a game had the pointer).
@@ -223,7 +229,7 @@ app for a game because a game had the pointer).
 | Teaching | the film's job, clicks / double / right / drag / wheel, typing and shortcuts, a password (not kept), risky steps marked, a game macro, a single game key |
 | Running | the job; a text that is different each time (what you give is typed, kept, and used again by a run nobody is asked for); an app that runs as administrator (nothing pressed, and he says why); the window moved; the button renamed; a late button; a frozen app; the app closed; the button gone (clean stop); a painted button by its look; the look changed |
 | Surprises | a popup answered by rules, and by the brain; "Replace" asks you; a cookie bar; a payment; a page that orders him to pay; a blocking box; the brain dead; the brain going in circles |
-| Safety | stop, you take over, a password you type yourself, what he would send to Windows (caught and inspected), the real listening hooks |
+| Safety | stop, you take over (in his window: he waits; watching or working elsewhere: he goes on; his hand reaching for the real keyboard while yours is on the mouse: he waits for yours to be still), a password you type yourself, what he would send to Windows (caught and inspected), the real listening hooks |
 | Games | macro timing (median 0.00 ms, 95% under 0.05 ms; with a real game running full screen beside it the worst key is 4 to 7 ms: it was 31 ms before the playing thread was put above everything that is not real-time, and no garbage collection is started while a macro plays), stopping mid-macro, capture |
 | Every day | when the next run is due, a missed one |
 

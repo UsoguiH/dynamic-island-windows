@@ -20,6 +20,12 @@ public sealed class PlayOptions
     public double Patience = 1;
     /// <summary>Tests: is this program one Windows will not let us touch (it runs as administrator, we do not)?</summary>
     public Func<uint, bool> AboveUs = Win32.AboveUs;
+    /// <summary>You have this window (or a box of its own) in front: a key or a click of yours is in the app he is working in.</summary>
+    public Func<nint, bool> UserIn = hwnd =>
+    {
+        nint fg = Win32.GetForegroundWindow();
+        return hwnd != 0 && fg != 0 && (fg == hwnd || Win32.Root(fg) == hwnd || Win32.GetAncestor(fg, Win32.GA_ROOTOWNER) == hwnd);
+    };
     /// <summary>After you take over, he goes on once the mouse and keyboard have been still this long.</summary>
     public double ResumeAfter = 4;
     /// <summary>How many times in a row (-1: what the skill says; 0: until stopped).</summary>
@@ -73,13 +79,14 @@ public sealed class Player
     /// </summary>
     void Reach(WinInfo win, string app)
     {
+        _workHwnd = win.Hwnd;
         if (!_reach.Add(win.Pid)) return;
         if (!_o.AboveUs(win.Pid)) return;
         _log.Write("out of reach: runs as administrator", new { win.Exe, win.Title });
         throw new StopRun($"{app} runs as administrator, and Windows does not let me press or type in it. Start the island as administrator too (right-click it, Run as administrator), then run this again.");
     }
     /// <summary>The ground moved under a step (you took over, a surprise was cleared): start that step again.</summary>
-    sealed class Redo : Exception;
+    sealed class Redo(bool yours = false) : Exception { public readonly bool Yours = yours; }
 
     enum Outcome { Resume, StepDone, Skip }
 
@@ -109,10 +116,11 @@ public sealed class Player
                     _ui.StepStarted(i, step);
                     _log.Write("step", new { i, step.Kind, step.Goal });
                     bool ok = false; string note = "";
-                    for (int tries = 0; ; tries++)
+                    for (int tries = 0; ; )
                     {
                         try { Check(); ok = DoStep(i, step, out note); break; }
-                        catch (Redo) when (tries < 6) { _log.Write("again", new { i }); }
+                        // (starting again because you had your hands on it is not a failure of the step: it never runs out)
+                        catch (Redo r) when (r.Yours || tries < 6) { if (!r.Yours) tries++; _log.Write("again", new { i }); }
                     }
                     _log.Write(ok ? "done" : "skipped", new { i, note });
                     _ui.StepDone(i, step, ok, note);
@@ -143,28 +151,72 @@ public sealed class Player
 
     // ================================================================ you took over / the desktop is out of reach
 
-    double _lastUser = -100, _moved;
+    double _lastUser = -100, _lastStrong = -100, _moved, _movedAt = -100;
     int _mx = int.MinValue, _my;
     volatile bool _takeover;
+    /// <summary>In this step he is using the real mouse or keyboard (or is about to): your hands must be off them.</summary>
+    volatile bool _hands;
+    /// <summary>He is acting on Claude's word in the middle of a step: a wait for you does not start the step again.</summary>
+    bool _noRedo;
+    /// <summary>The window he is working in.</summary>
+    nint _workHwnd;
+    string _tookBy = "";
     readonly Stopwatch _clock = Stopwatch.StartNew();
 
+    /// <summary>
+    /// What your hands do while he works. He only needs them off the mouse and keyboard when he is using those himself.
+    /// While he presses through the app (nothing moves on the screen), a hand moving the mouse is nothing to him: you
+    /// may watch, or work in another window. A key or a click of yours in the very window he is working in is
+    /// different: you are using it, and he waits.
+    /// </summary>
     void OnInput(InEvent e)
     {
         if (e.Ours || e.Kind == InKind.RawMove) return;
+        double now = _clock.Elapsed.TotalSeconds;
         // (the click or the Enter that started the run is still on its way up, and the hand is leaving the mouse:
         //  that is not taking over. A new key or button going down is.)
-        if (_clock.Elapsed.TotalSeconds < 0.9 && e.Kind is InKind.KeyUp or InKind.MouseUp or InKind.MouseMove) return;
-        if (e.Kind == InKind.MouseMove)
+        if (now < 0.9 && e.Kind is InKind.KeyUp or InKind.MouseUp or InKind.MouseMove) return;
+        bool strong = e.Kind != InKind.MouseMove;
+        if (!strong)
         {
             // (his own pointer corrections come back as plain moves: they land exactly where he aimed)
             if (GetCursorPos(out var at) && e.Injected && Math.Abs(at.X - e.X) <= 2 && Math.Abs(at.Y - e.Y) <= 2 && InputOut.AimedAt(e.X, e.Y)) return;
+            // (one movement: what stops for half a second starts from nothing again, so a shaking desk or a hand
+            //  resting on the mouse never adds up to "a hand on the mouse")
+            if (now - _movedAt > 0.5) _moved = 0;
+            _movedAt = now;
             if (_mx != int.MinValue) _moved += Math.Abs(e.X - _mx) + Math.Abs(e.Y - _my);
             _mx = e.X; _my = e.Y;
             if (_moved < 28) return;                       // a nudge of the desk is not a hand on the mouse
         }
         _moved = 0;
-        _lastUser = _clock.Elapsed.TotalSeconds;
-        if (!_userWaited) _takeover = true;
+        _lastUser = now;
+        if (strong) _lastStrong = now;
+        if (_userWaited) return;
+        bool mine = false;
+        if (!_hands && strong) { try { mine = _o.UserIn(_workHwnd); } catch { } }
+        if (_hands || mine)
+        {
+            if (!_takeover) _tookBy = (e.Kind is InKind.KeyDown or InKind.KeyUp ? "a key" : e.Kind == InKind.MouseMove ? "the mouse moved" : e.Kind == InKind.Wheel ? "the wheel" : "a mouse button")
+                                      + (e.Injected ? " (sent by a program)" : "") + (_hands ? ", while he was using the mouse or keyboard" : ", in the window he is working in");
+            _takeover = true;
+        }
+    }
+
+    /// <summary>
+    /// He is about to use the real mouse or keyboard. From here to the end of the step your hands must be off them:
+    /// if they were on them a moment ago he waits for you first, and if you come back he lets go and starts the step
+    /// again.
+    /// </summary>
+    void Hands()
+    {
+        _hands = true;
+        if (!_userWaited && !_takeover && _clock.Elapsed.TotalSeconds - _lastUser < 0.7)
+        {
+            _tookBy = "your hand was on the mouse or keyboard as he reached for them";
+            _takeover = true;
+        }
+        Check(redo: !_noRedo);
     }
 
     /// <summary>
@@ -184,17 +236,26 @@ public sealed class Player
             while (!DesktopReachable()) Sleep(700, check: false);
             _ui.Resumed(); waited = true;
         }
+        bool yours = false;
         if (_takeover)
         {
             InputOut.ReleaseAll();
             _ui.Paused("You took over. I'll go on when you stop.");
-            _log.Write("user took over");
-            while (_clock.Elapsed.TotalSeconds - _lastUser < _o.ResumeAfter) Sleep(150, check: false);
+            _log.Write("user took over", new { by = _tookBy });
+            // After a key or a click of yours he waits the full time; after the mouse only moved, a moment is enough.
+            // (And when he does not need the mouse at all, its moving does not keep him waiting.)
+            while (true)
+            {
+                double now = _clock.Elapsed.TotalSeconds;
+                bool still = now - _lastStrong >= _o.ResumeAfter && (!_hands || now - _lastUser >= Math.Min(_o.ResumeAfter, 1.5));
+                if (still) break;
+                Sleep(150, check: false);
+            }
             _takeover = false; _moved = 0;
-            _ui.Resumed(); waited = true;
+            _ui.Resumed(); waited = true; yours = true;
             _log.Write("going on");
         }
-        if (waited && redo) throw new Redo();
+        if (waited && redo) throw new Redo(yours);
     }
 
     void Sleep(double ms, bool check = true)
@@ -214,6 +275,7 @@ public sealed class Player
     bool DoStep(int i, Step step, out string note)
     {
         note = "";
+        _hands = false; _noRedo = false;
         switch (step.Kind)
         {
             case StepKind.Click: case StepKind.DoubleClick: case StepKind.RightClick: case StepKind.MiddleClick: return DoClick(i, step, out note);
@@ -551,6 +613,7 @@ public sealed class Player
     bool RealClick(WinInfo win, int x, int y, MouseButton b = MouseButton.Left, int count = 1)
     {
         if (!_o.Real) return false;
+        Hands();
         BringUp(win, x, y);
         InputOut.Click(x, y, b, count, -1, Ct);
         return true;
@@ -650,6 +713,7 @@ public sealed class Player
         if (!_o.Real) throw new StopRun("A drag needs the real mouse");
         try { _ui.Aim(i, step, from.Spot!, Ct).Wait(Ct); } catch (AggregateException a) when (a.InnerException is OperationCanceledException) { throw new OperationCanceledException(); }
         Check();
+        Hands();
         BringUp(endWin, from.Spot!.X, from.Spot.Y);
         var before = Note(endWin, step);
         InputOut.Drag(from.Spot.X, from.Spot.Y, tx, ty, MouseButton.Left, 480, Ct);
@@ -700,6 +764,7 @@ public sealed class Player
         if (_o.Quiet && _skill.Quiet && field is { CanSetValue: true, Password: false } && step.Whole && !step.Hardware && Uia.SetValue(field, text)) { note = "set"; After(i, step, win, before); return true; }
         if (_o.Real)
         {
+            Hands();
             if (field != null) Focus(win, sought.Spot!); else BringUp(win);
             if (step.Whole && field != null && (Uia.GetValue(field, 600) ?? "").Length > 0) { InputOut.Chord([InputOut.VK_CONTROL], 'A'); Sleep(40, check: false); }
             if (step.Hardware) InputOut.TextAsKeys(text, true, 18, Ct); else InputOut.Text(text, text.Length > 400 ? 1 : 6, Ct);
@@ -765,6 +830,7 @@ public sealed class Player
         if (keys.Count == 0 || keys.Any(k => k == 0)) throw new StopRun($"I don't know the key in “{string.Join("+", step.Keys)}”");
         if (_o.Real)
         {
+            Hands();
             BringUp(win);
             InputOut.Chord(keys.Take(keys.Count - 1).ToList(), keys[^1], step.Hardware || _skill.Game);
             note = "pressed";
@@ -792,6 +858,7 @@ public sealed class Player
         int x = wr.Left + (int)((step.Target?.RelX ?? 0.5) * wr.W), y = wr.Top + (int)((step.Target?.RelY ?? 0.5) * wr.H);
         if (_o.Real)
         {
+            Hands();
             BringUp(win, x, y);
             InputOut.MoveTo(x, y, -1, Ct);
             double left = step.Scroll;
@@ -829,6 +896,7 @@ public sealed class Player
         BringUp(win);
         WaitForScreen(step, win);
         Check();
+        Hands();
         _ui.Pressed(i, step, win.Rect.Left + win.Rect.W / 2, win.Rect.Top + win.Rect.H / 2);
         try { PlayMacro(macro); }
         finally { InputOut.ReleaseAll(); }
@@ -1005,6 +1073,9 @@ public sealed class Player
         if (kind == StepKind.Scroll) { }
         else if (!Gate(i, null, input, at, move.Risk.Equals("approve", StringComparison.OrdinalIgnoreCase) ? move.Why : null)) return $"the user said no to {move.Action} “{label}”";
         Check(redo: false);
+        _noRedo = true;
+        try
+        {
         switch (move.Action)
         {
             case "click": case "double_click": case "right_click":
@@ -1022,6 +1093,7 @@ public sealed class Player
                 if (input.Password) return "that is a password box: I do not type into those";
                 if (node is { CanSetValue: true } && _o.Quiet && Uia.SetValue(node, move.Text)) return $"filled “{Learner.Short(label, 30)}” in";
                 if (!_o.Real) return "I am not allowed to use the keyboard";
+                Hands();
                 if (x != int.MinValue && at != null) { RealClick(at, x, y); Sleep(120, check: false); } else if (at != null) BringUp(at);
                 InputOut.Text(move.Text, 6, Ct);
                 return $"typed {move.Text.Length} characters" + (label.Length > 0 ? $" in “{Learner.Short(label, 30)}”" : "");
@@ -1031,6 +1103,7 @@ public sealed class Player
                 var keys = move.Keys.Select(InputOut.KeyFromName).ToList();
                 if (keys.Count == 0 || keys.Any(k => k == 0)) return $"I don't know the key “{string.Join("+", move.Keys)}”";
                 if (!_o.Real) return "I am not allowed to use the keyboard";
+                Hands();
                 if (at != null) BringUp(at);
                 InputOut.Chord(keys.Take(keys.Count - 1).ToList(), keys[^1], _skill.Game);
                 return "pressed " + string.Join("+", move.Keys);
@@ -1040,6 +1113,7 @@ public sealed class Player
                 if (!_o.Real) return "I am not allowed to use the mouse";
                 if (at == null) return "there is no window to scroll";
                 if (x == int.MinValue) { x = at.Rect.Left + at.Rect.W / 2; y = at.Rect.Top + at.Rect.H / 2; }
+                Hands();
                 BringUp(at, x, y);
                 InputOut.MoveTo(x, y, -1, Ct);
                 double amount = Math.Clamp(move.Amount, -20, 20);
@@ -1048,6 +1122,8 @@ public sealed class Player
             }
         }
         return $"“{move.Action}” is not something I can do";
+        }
+        finally { _noRedo = false; }
     }
 
     /// <summary>

@@ -1342,6 +1342,7 @@ public static unsafe class SelfTest
             using var fx = new Fx("--delay", "900");
             using var watch = new InputIn(false, hooks: false);
             var o = Quietly(); o.Watch = watch; o.ResumeAfter = 0.8;
+            o.UserIn = _ => true;          // (you are in the very window he is working in)
             var ui = new TestUi();
             var player = new Player(skill, ui, o);
             RunResult? res = null;
@@ -1365,6 +1366,61 @@ public static unsafe class SelfTest
             watch2.Inject(Ev(InKind.MouseMove, 900, 900, ours: true)); watch2.Inject(Ev(InKind.KeyDown, vk: 'B', ours: true));
             Check(t2.Join(30000), "the second run never finished");
             Eq(ui2.Pauses, 0, "pauses for a nudge and for his own input");
+            // He presses through the app here: he does not need your mouse or keyboard. You watch and move the mouse
+            // about, you type in another window: none of it stops him. (This is what held a real run up for 54 s.)
+            var ui3 = new TestUi();
+            using var fx3 = new Fx("--delay", "700");
+            using var watch3 = new InputIn(false, hooks: false);
+            var o3 = Quietly(); o3.Watch = watch3; o3.ResumeAfter = 0.8;
+            o3.UserIn = _ => false;        // (what you have in front is some other window)
+            RunResult? res3 = null;
+            var p3 = new Player(skill, ui3, o3);
+            var t3 = new Thread(() => res3 = p3.Run()); t3.Start();
+            Check(fx3.Wait("click:export"), "the third run did not start");
+            for (int i = 0; i < 40 && t3.IsAlive; i++)
+            {
+                watch3.Inject(Ev(InKind.MouseMove, 300 + i * 30, 320 + (i % 5) * 20));
+                if (i % 6 == 0) { watch3.Inject(Ev(InKind.KeyDown, vk: 'C')); watch3.Inject(Ev(InKind.KeyUp, vk: 'C')); }
+                if (i % 9 == 0) { watch3.Inject(Ev(InKind.MouseDown, 400, 400)); watch3.Inject(Ev(InKind.MouseUp, 400, 400)); }
+                Thread.Sleep(60);
+            }
+            Check(t3.Join(30000), "the third run never finished");
+            Eq(ui3.Pauses, 0, "pauses while you watched and worked in another window");
+            Check(res3!.Ok && fx3.Has("exported:MP4:1080p:holiday:"), $"with you working beside him: {res3.Text} | {fx3.Dump}");
+        });
+
+        T("safety.hands", () =>
+        {
+            // When he needs the real keyboard himself, your hands must be off it. You are moving the mouse as he
+            // reaches for the keys: he waits (nothing is sent), and sends them once you have been still.
+            using var fx = new Fx();
+            var w = Wins.Describe(fx.Hwnd)!;
+            var skill = new Skill { Id = SkillStore.NewId(), Name = "Save" };
+            skill.Steps.Add(new Step { Kind = StepKind.Wait, Seconds = 1.5, Goal = "Wait a moment" });
+            skill.Steps.Add(new Step { Kind = StepKind.Keys, Keys = ["Ctrl", "S"], Window = Recorder.Sig(w), Goal = "Press Ctrl+S" });
+            using var watch = new InputIn(false, hooks: false);
+            var o = Quietly(); o.Real = true; o.Messages = false; o.Watch = watch; o.ResumeAfter = 0.8;
+            o.UserIn = _ => false;
+            var sent = new List<double>();
+            var clock = Stopwatch.StartNew();
+            InputOut.Sink = _ => { lock (sent) sent.Add(clock.Elapsed.TotalSeconds); };
+            var ui = new TestUi();
+            RunResult? res = null;
+            double lastMove = 0;
+            try
+            {
+                var t = new Thread(() => res = new Player(skill, ui, o).Run()); t.Start();
+                Thread.Sleep(1000);
+                // (the mouse moves while he waits, and on until after he has reached for the keys)
+                for (int i = 0; i < 16; i++) { watch.Inject(Ev(InKind.MouseMove, 200 + i * 40, 300)); lastMove = clock.Elapsed.TotalSeconds; Thread.Sleep(60); }
+                Check(t.Join(20000), "the run never finished");
+            }
+            finally { InputOut.Sink = null; }
+            Check(res!.Ok, "the run: " + res.Text);
+            Eq(ui.Pauses, 1, "waits for your hands"); Eq(ui.Resumes, 1, "goings-on");
+            Check(sent.Count >= 4, $"the keys were not sent ({sent.Count} events)");
+            Check(sent[0] >= lastMove + 0.7, $"he used the keyboard {sent[0] - lastMove:0.00} s after your hand last moved (it should wait for it to be still)");
+            Say($"      your hand was still at {lastMove:0.00} s, his keys went at {sent[0]:0.00} s");
         });
 
         T("safety.secret", () =>
