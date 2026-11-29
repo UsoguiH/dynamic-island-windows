@@ -20,12 +20,18 @@ public sealed class BrainAsk
     public List<string> History = new();
     /// <summary>The picture of the thing he was taught to press (when there is one).</summary>
     public Frame? Wanted;
+    /// <summary>What the second picture is, when it is not "what he was taught to press" (a picture of the game from the lesson).</summary>
+    public string WantedWords = "";
+    /// <summary>More pictures, after the first (and the second, when there is one), each with what it is: the lesson's pictures of a performance, and the same moments of a replay.</summary>
+    public List<(string Words, Frame Pic)> Film = new();
+    /// <summary>A game: what he noted about it in earlier runs.</summary>
+    public List<string> Notes = new();
 }
 
 /// <summary>The brain's answer: one action, with its own reading of how risky it is.</summary>
 public sealed class BrainMove
 {
-    /// <summary>click, double_click, right_click, type, key, scroll, wait, resume, step_done, skip, ask, fail</summary>
+    /// <summary>click, double_click, right_click, type, key, scroll, wait, resume, step_done, skip, ask, fail; in a game also hold (keys, seconds) and look (x, y: how far the view turns)</summary>
     public string Action { get; set; } = "";
     /// <summary>The number of a control in the outline (0: a point in the picture is given instead).</summary>
     public int Element { get; set; }
@@ -46,6 +52,10 @@ public sealed class BrainMove
     public string Say { get; set; } = "";
     public string Question { get; set; } = "";
     public List<string> Options { get; set; } = new();
+    /// <summary>A game: more moves to do straight after this one, before the next look (hold, look, key, wait, a click where the view is aimed).</summary>
+    public List<BrainMove> Then { get; set; } = new();
+    /// <summary>A game: something found out about it that is worth knowing the next time.</summary>
+    public string Note { get; set; } = "";
 }
 
 /// <summary>Something that can look at a screen and say what to do next. Claude Code in the real island; a script in tests.</summary>

@@ -141,6 +141,56 @@ The promo move ("appears, notices the app window, bounces into place") is three 
 
 The independent measurement found: body never overshoots; the one spring is the badge's pop (they measured +14%, the script gives +12%); at rest the centre is still to ±0.003 R and life comes from gaze and blinks; every shape change hides behind a 0.2 s blink; eyes are decals on a sphere. All of it matches the script.
 
+### 2.10 The launch film, measured frame by frame
+
+`grokbot_movment.mp4` (project root): a phone recording of the Grok Bot launch film, 884 x 1920, recorded at 60 frames a second from a film of 30, 7.7 s. On 2026-11-29 every frame was cut out and measured: the ball's outline, its long axis, its length and width, and each eye's place, turn and size. Below, `R` is his radius and `D` his diameter (82 px at rest in the opening scene).
+
+**How he looks**
+
+- One flat colour (black on the film's white page). No shading, no light on him, no outline, no shadow under him.
+- Two eyes: capsules of the page's colour, 0.244 R wide and 0.512 R tall, their centres 0.312 R either side of his middle and 0.04 R above it.
+- His face is one thing that slides over him: the pair of eyes moves together and turns together, and where it goes over his edge it is cut off by it. Far from his middle the eyes are shorter (0.79 of their height at 0.68 R).
+
+**The one rule for his shape**
+
+He is never squashed, never bobs or wobbles, has no hands, and does not crouch before he goes. The only thing that changes his shape is speed: it draws him out into a pill along his path. His width stays his diameter. His length is
+
+`D x (1 + 0.02 x (v - 3))`, never under `D` and never over `1.65 D`, with `v` his speed in his own diameters a second,
+
+and it follows his speed at once, with no easing of its own. Fitted to the frames: 5.7 D/s gives 1.04, 10.8 gives 1.14, 21 gives 1.37, 45 and over gives 1.64; under 3 D/s he is a circle. On the "floor" he only looks flattened: it is the same pill, lying along a level path.
+
+**Speed**
+
+- He sets off almost at once and slows all the way in. After the bounce, each thirtieth of a second his speed is 0.6 of the one before (a time constant of 65 ms). On the long swoop later in the film it is 0.78 (134 ms), after about 0.23 s of gathering speed.
+- A drop onto his place settles like a soft spring: 0.155 D past it, back to 0.088 D above it, and still. One swing is about 0.52 s and each is about half the last. This is the only time his body passes its place, and it is small.
+- Coming toward the camera he is larger: 1.44 of his size as he comes in, 0.80 at the far point on the floor.
+
+**The entrance, 1.47 s** (recorded frames 34 to 118; places are from where he comes to rest, in `D`)
+
+| Time | Where | What happens |
+|---|---|---|
+| 0 to 0.18 s | (+4.7, -3.8) to (-2.1, +0.25) | In from above at 45 to 55 D/s, as long as he gets (1.64), from 1.44 of his size down to 0.80. His eyes are at his leading end. |
+| 0.18 to 0.30 | along the floor to (-0.7, +0.8) | The floor is 0.97 D below his place. He slides at 12 to 21 D/s, 1.3 to 1.5 long. |
+| 0.30 to 0.48 | up to (0, -0.75) | Slowing all the way. His eyes go round to the side he rises on (110 degrees). |
+| 0.48 to 0.70 | hangs | A fifth of a second. His eyes are over his top edge, half cut off, and go on turning to upside down. |
+| 0.70 to 0.83 | drops to his place | 10.8 D/s at most, 1.14 long. His eyes come back down through his middle. |
+| 0.83 to 1.47 | settles | +0.155, -0.088, still. |
+
+Kept as 43 keys in `GrokTrack.g.cs` (time, place, size, the face's place and turn, the gap between the eyes, their height) and played through a smooth curve, so it is the same at any screen rate.
+
+**The blink, 0.28 s**
+
+Eye height: 1, 0.9 (17 ms), 0.62 (33), 0.45 (50), 0.1 (83: a dash as wide as the eye), nothing (105 to 128), 0.1 (150), 0.4 (183), 0.62 (217), 0.86 (250), 1 (283). The eyes go flat; they never close from the sides.
+
+**Looks**
+
+- At what is coming: the face goes to (-0.30, -0.61) R, the eyes 0.79 of their height and turned 5 degrees; his body drifts a little toward it, slowing all the way.
+- Close up he tilts his head about 20 degrees, holds it, and blinks.
+- A blink covers a change of gaze.
+- Attentive: the tops of his eyes lean in toward each other (13 degrees each) while he rises slowly.
+
+**Checked.** The real island filmed its own stage and each frame was laid beside the film's at the same moment. From the floor on he is within 0.03 D (2 px) of the film's path, through the settle, and his length is within 0.08 of the film's.
+
 ---
 
 ## 3. The reference film, measured
@@ -170,6 +220,7 @@ The independent measurement found: body never overshoots; the one spring is the 
 10. **One idea per animation**, readable at 22 px and at 132 px.
 11. **Smooth at any screen rate.** Motion is a function of time, never of frame number. Film poses become curves.
 12. **Hops are parabolas** whose time shrinks with the square root of their height.
+13. **Out on the screen, only speed changes his shape.** He is flat there, drawn out along his path by how fast he goes and by nothing else (2.10). No squash, no bob, no crouch, no hands, and no outline on anything round him.
 
 House rules that always apply: no border or ring on him, no "^^" eyes, no glints, no mouth, colour only in the shoulder light, keep the ✓ notch in the done celebration.
 
@@ -217,7 +268,40 @@ Tried and dropped the same day: anything of ours on top of the film's Finished (
 
 He hops to the middle, shuts his eyes, draws out sideways to a thread and parts in two. The new one wakes, its light comes on in the agent's colour, it hops, crouches and leaps out through the top. He watches it go and hops home. Real island: `SendOff.cs` (grow 1.5, part at 0.92 s, born 1.34 s, home 2.94 s).
 
-### 5.4 Still to bring up to this standard
+### 5.4 A job, from start to end: the launch film's ball
+
+Real island: `FlatBloub.cs` (how he is drawn, and his face; it knows nothing of a run, so anything that moves him gets this look), `GrokTrack.g.cs` (the entrance), `SkillStage.cs` (what he does), `RainbowTail.cs`. Four rounds on 2026-11-29. The first three were rejected:
+
+1. ORB's comet (he drew in to a dot): "the UI of the bloub and animation is bad".
+2. ORB's jump with a jelly landing. He never ran it.
+3. Grok Bot's states as body motion (a bob at work, a sway when searching, a sigh when waiting), hands that press and type, squash on springs, a shaded white body. His verdict: "the jumping and his hand is not smooth and its 3d its very bad at all even the jiggleing its bad animation", and "study this animation grokbot_movment.mp4 ... do the motion like this even the bloub UI and its shape ... recreate it exactly but understand so we can enforce it to anything".
+4. This section: 2.10, recreated. Then, the same day: "when he click into something ... the borders colored circle thing please change it to something better", so nothing here has an outline any more.
+
+| Beat | What happens |
+|---|---|
+| Look | Flat (2.10), radius 44 px. Black with light eyes on a light page, white with dark eyes on a dark one: a 12 px picture of the screen round where he stands is read twice a second (its edge only). He turns as he leaves the island, half way through a move to a page of the other kind, and back to white over the last tenth of his way home. His bubble and his question's card are his colour, and their words his eyes'. |
+| Work arrives | In the island he looks at the first thing and holds it 0.3 s. Then the film's entrance, key for key, ending where he will stand (on the top edge of the thing). It starts in the island, not off the top of the picture: the difference is given up smoothly by the time he meets the floor, and from there on it is the film's own path. From the other side of the island, or where the floor would be off the screen, its mirror. From further off than the film's dive (8 D) the dive takes that much longer (2.4 times at most), so he is never faster than the film's ball. He can press from 0.82 s, when he first reaches his place: the film's own drop past it is the press. |
+| Going to a thing | He looks first and holds it 0.28 s. Then one move: up to speed in 0.09 to 0.18 s, then slowing all the way in (a time constant of 75 to 120 ms, longer for a longer way), on a line bowed by 0.16 when it is over 160 px. Nothing else is done to him: his speed draws him out. His eyes lead: 0.42 R ahead, turned up to 16 degrees into the way he goes. |
+| The thing | From the moment he looks at it, a solid dot of the step's colour is on it (7 px, no outline). |
+| A press | A peck: 0.2 D toward the thing in 0.08 s, gathering speed, and back slowing all the way (70 ms). The dot bursts: it swells to 13 px and is gone, a soft disc of the colour spreads to 38 px and fades, and six capsules the shape of his eyes (19 x 5.6 px) fly out 36 px, fast at first and slowing, shorter as they go. Half a second. He is drawn over it, so it reads as a splash under him. |
+| Typing | His eyes go along the box, again and again (1.5 times a second), for as long as the text takes and never under 0.9 s. |
+| At work | His body is still. His eyes are on the thing, a little somewhere else every 1.2 to 2.4 s. A blink every 2.8 to 5.5 s. |
+| Looking for it | His body is still. His eyes go far to one side, then the other, every 0.55 to 1.15 s, turned 7 degrees with them. He blinks more often. |
+| Waiting | His body is still. Lids a little down (0.8: half down made his eyes read as small), his eyes away to one side and down, the other side every 3 to 6 s. He blinks seldom. With a question for you: his eyes on your pointer, their tops leaning in 11 degrees. |
+| Thinking, blocked | Three dots (5.1) and the exclamation mark, flat, in his colour. |
+| Done | His face goes once right round, then he is off home on a curve with the rainbow behind him, smaller as he comes. Back in the island the step circles fall into orbit round him, he spins once, confetti falls, and the ORB film's Finished takes over from him in a blink, exactly as it is: its green light on his shoulder is the tick (the large green disc with a tick that used to be drawn over him is gone: "make it like the orb UI ... i mean the check mark"). Not done: his lids a little down, and home. |
+
+The step's bead is as before: 0.28 R on his rim at upper left in a 0.07 R notch, one flat colour, 14% past its size as it lands, a white tick when the step is done. (The ring that used to ripple out of it is gone with the other outlines.)
+
+On the question's card he listens: his head 8 degrees to one side toward the box, held, his eyes on the words as you type them. Writing it, he is the three dots.
+
+While nothing of his moves he is drawn eight times a second, and every frame again the moment anything does. In a game the screen under him is read only when he sets off for a place, never on a timer.
+
+To look at it: Ctrl+Alt+P in the running island plays a pretend job from start to end, slowly, with nothing pressed anywhere (again: it stops). To film it without the mouse: `ISLAND_STAGESHOT` saves the stage's frames and writes the real moment of each beside them (`...-times.txt`); `ISLAND_STAGE_INK=black` or `white` makes him that whatever is under him; `ISLAND_SHOT_BG=FFFFFF` puts saved frames over white; `ISLAND_ACT_SHOW=1` is the slow pretend run that shows looking-for and waiting.
+
+Tried and dropped: the comet dot; the jelly landing; hands; the bob, sway and sigh; squash on springs; the shaded body; the outlined ring that closed in on the thing, the ring that spread at a press, and the dashed ring where a thing used to be; the stop above the thing before dropping onto it.
+
+### 5.5 Still to bring up to this standard
 
 Search (magnifier), Write (page), Wait (hourglass), Lock, Bell, Ask. Each should be re-checked against rules 8–10. Grok Bot's own answers for the same jobs: radar or orbit for searching, a pencil that writes one line for writing, a filling ring for progress, an exclamation mark for blocked.
 

@@ -70,6 +70,9 @@ public static class Shot
     static (double, string)? Parse(string? v) =>
         v != null && v.IndexOf(':') is > 0 and var i && double.TryParse(v[..i], System.Globalization.CultureInfo.InvariantCulture, out double s) ? (s, v[(i + 1)..]) : null;
 
+    /// <summary>Dev: ISLAND_SHOT_BG="FFFFFF" puts a saved frame over that colour (to look at something dark that is drawn for a light page).</summary>
+    static readonly uint Under = uint.TryParse(Environment.GetEnvironmentVariable("ISLAND_SHOT_BG"), System.Globalization.NumberStyles.HexNumber, null, out uint bg) ? bg : 0x1C1C1E;
+
     public static unsafe void Save(Gpu gpu, string file)
     {
         var desc = gpu.FrameTexture.Description;
@@ -90,9 +93,9 @@ public static class Shot
                 {
                     // premultiplied BGRA over #1C1C1E
                     float a = row[x * 4 + 3] / 255f;
-                    raw[o] = (byte)Math.Min(255, row[x * 4 + 2] + 0x1C * (1 - a));
-                    raw[o + 1] = (byte)Math.Min(255, row[x * 4 + 1] + 0x1C * (1 - a));
-                    raw[o + 2] = (byte)Math.Min(255, row[x * 4] + 0x1E * (1 - a));
+                    raw[o] = (byte)Math.Min(255, row[x * 4 + 2] + (Under >> 16 & 255) * (1 - a));
+                    raw[o + 1] = (byte)Math.Min(255, row[x * 4 + 1] + (Under >> 8 & 255) * (1 - a));
+                    raw[o + 2] = (byte)Math.Min(255, row[x * 4] + (Under & 255) * (1 - a));
                 }
             }
         }

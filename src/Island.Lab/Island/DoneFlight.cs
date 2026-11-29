@@ -73,7 +73,7 @@ public sealed class DoneFlight : StageScene
     const string Words = "I'm done";
     static readonly Color4 Milk = new(0.97f, 0.97f, 0.98f, 1);
     /// <summary>His own paint out here: one solid porcelain white, lit from the upper left (top, middle, rim).</summary>
-    static readonly Color4[] White = [new(1, 1, 1, 1), new(0.961f, 0.961f, 0.973f, 1), new(0.80f, 0.805f, 0.84f, 1)];
+    internal static readonly Color4[] White = [new(1, 1, 1, 1), new(0.961f, 0.961f, 0.973f, 1), new(0.80f, 0.805f, 0.84f, 1)];
     readonly Color4 _agent;
     readonly bool _hasAgent;
     readonly Color4[] _skin = new Color4[3];

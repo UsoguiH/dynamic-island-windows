@@ -238,10 +238,25 @@ public sealed class AutoHost : IDisposable
 
     public void Delete(Skill skill)
     {
-        if (Busy && Skill == skill) return;
+        if (Doing(skill)) return;
         if (MadeUp(skill)) _all?.Remove(skill);
         else { SkillStore.Delete(skill); _all = null; }
-        if (Skill == skill) { Skill = null; Go(AutoPhase.Idle); }
+        if (Due is { } due && due.Skill.Id == skill.Id) Due = null;
+        if (Skill?.Id == skill.Id) { Skill = null; Go(AutoPhase.Idle); }
+    }
+
+    /// <summary>He is being taught it, thinking it over or doing it right now.</summary>
+    public bool Doing(Skill s) => Busy && Skill?.Id == s.Id;
+
+    /// <summary>
+    /// The dashboard changed a skill: it is kept, and whoever else holds that skill (its card, the notice that it is
+    /// due) holds what was changed. Nothing of a skill is changed while he is doing it: the run has its own.
+    /// </summary>
+    public void Changed(Skill s)
+    {
+        Keep(s);
+        if (!Busy && Skill is { } cur && cur != s && cur.Id == s.Id) Skill = s;
+        if (Due is { } d && d.Skill != s && d.Skill.Id == s.Id) Due = (s, d.StartAt, d.Asked);
     }
 
     List<Skill>? _all;
@@ -266,9 +281,17 @@ public sealed class AutoHost : IDisposable
     Brain? _brain;
     CancellationTokenSource? _acting;
     public volatile int StepIndex = -1;
+    /// <summary>Which time round the job is on, of how many (0: until stopped).</summary>
+    public volatile int Round, Rounds = 1;
     /// <summary>What each step came to in this run: 0 not yet, 1 being done, 2 done, 3 left out.</summary>
     public int[] StepState = [];
     public volatile string Status = "";
+    /// <summary>Dev (ISLAND_ACT_SHOW=1): the acted run goes slowly, and looks for one thing and waits on another, so every one of his states can be seen.</summary>
+    static readonly bool ActShow = Environment.GetEnvironmentVariable("ISLAND_ACT_SHOW") == "1";
+    /// <summary>The acted run that is going (or about to) is the slow one: asked for by <see cref="Demo"/>, for that run only.</summary>
+    bool _actSlow;
+    /// <summary>An acted run is going: nothing is behind it and nothing is pressed.</summary>
+    public bool Acting => _acting != null;
     /// <summary>What he says he is doing is a worry (something new, something slow), not a step.</summary>
     public volatile bool StatusWarn;
     public volatile bool Paused;
@@ -313,6 +336,94 @@ public sealed class AutoHost : IDisposable
         Keep(skill);
     }
 
+    // ================================================================ he writes it himself
+
+    /// <summary>
+    /// He writes this step's text himself from what you ask for. Chosen on the step; when nobody chose: he does when
+    /// what the lesson typed there reads like a request or a message (some words, or long), and types a short value
+    /// (a file name, a number) exactly as you give it.
+    /// </summary>
+    public static bool Writes(Step st) => st.Kind == StepKind.Type && !st.Secret && st.Param.Length > 0 && (st.Writes ?? PromptLike(st.Text));
+
+    static bool PromptLike(string text) => text.Length >= 32 || text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length >= 4;
+
+    /// <summary>What he wrote from exactly this the last time, if he did.</summary>
+    public static WrittenText? WrittenFor(Skill skill, string name, string asked)
+    {
+        foreach (var kv in skill.Written)
+            if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase) && kv.Value.Texts.Count > 0 && kv.Value.From == asked) return kv.Value;
+        return null;
+    }
+
+    /// <summary>The texts he has to write before a run: those he writes, where what you ask for now is not what he last wrote from.</summary>
+    public static List<(Step Step, string Asked)> ToWrite(Skill skill)
+    {
+        var list = new List<(Step Step, string Asked)>();
+        foreach (var st in skill.Steps)
+        {
+            if (!Writes(st) || list.Any(x => string.Equals(x.Step.Param, st.Param, StringComparison.OrdinalIgnoreCase))) continue;
+            string asked = skill.Inputs.FirstOrDefault(kv => string.Equals(kv.Key, st.Param, StringComparison.OrdinalIgnoreCase)).Value ?? "";
+            if (asked.Trim().Length == 0 || WrittenFor(skill, st.Param, asked) != null) continue;
+            list.Add((st, asked));
+        }
+        return list;
+    }
+
+    /// <summary>He is writing (Claude, in a process of its own, with no tools). The island waits for it, then calls <see cref="Wrote"/>.</summary>
+    public volatile bool Writing;
+    CancellationTokenSource? _writing;
+    List<(string Name, WrittenText? Text)> _wrote = [];
+    string _opening = "";
+
+    /// <summary>Starts writing what <see cref="ToWrite"/> lists. False: there is nothing to write.</summary>
+    public bool Write(Skill skill)
+    {
+        if (Writing) return true;
+        var todo = ToWrite(skill);
+        if (todo.Count == 0) return false;
+        Writing = true;
+        var cts = _writing = new CancellationTokenSource();
+        var wrote = new List<(string Name, WrittenText? Text)>();
+        new Thread(() =>
+        {
+            try
+            {
+                foreach (var (st, asked) in todo)
+                {
+                    WrittenText? w = null;
+                    // (on show nothing is asked of anyone: he takes a moment, as he would)
+                    if (Pretend) { cts.Token.WaitHandle.WaitOne(1600); w = new WrittenText { From = asked, Texts = [asked], Say = "Wrote it" }; }
+                    else if (Brain.Installed) w = Brain.Write(skill, st, asked, cts.Token);
+                    if (cts.IsCancellationRequested) break;
+                    wrote.Add((st.Param, w));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Diag.Log("auto: writing: " + ex.Message); }
+            finally { if (!cts.IsCancellationRequested) _wrote = wrote; Writing = false; }
+        }) { IsBackground = true, Name = "auto-write" }.Start();
+        return true;
+    }
+
+    /// <summary>What he wrote is kept with the skill (the island calls this when <see cref="Writing"/> is over); what he could not write is typed as you gave it, and he says so as he sets off.</summary>
+    public void Wrote(Skill skill)
+    {
+        var wrote = _wrote; _wrote = [];
+        if (wrote.Count == 0) return;
+        int texts = 0; bool failed = false; string say = "";
+        foreach (var (name, w) in wrote)
+        {
+            foreach (var k in skill.Written.Keys.Where(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)).ToList()) skill.Written.Remove(k);
+            if (w == null) { failed = true; continue; }
+            skill.Written[name] = w; texts += w.Texts.Count; say = w.Say;
+        }
+        Keep(skill);
+        _opening = failed ? "I could not write it. Typing it as you gave it" : wrote.Count == 1 && say.Length > 0 ? say : texts == 1 ? "Wrote it" : $"Wrote {texts} texts";
+    }
+
+    /// <summary>You cancelled while he was writing.</summary>
+    public void StopWriting() { try { _writing?.Cancel(); } catch { } _wrote = []; _opening = ""; }
+
     void Post(StageEvent e)
     {
         // (nobody is acting it out: what happened long ago is of no use to a stage that comes up later)
@@ -324,6 +435,7 @@ public sealed class AutoHost : IDisposable
     {
         Skill = skill;
         Result = null; Asking = null; Paused = false; Status = ""; StatusWarn = false; Said = default; StepIndex = -1; Due = null;
+        Round = 0; Rounds = 1;
         StepState = new int[skill.Steps.Count];
         while (Events.TryDequeue(out _)) { }
         StageOn = StageLikely && !skill.Game;
@@ -347,7 +459,12 @@ public sealed class AutoHost : IDisposable
         var inputs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var kv in skill.Inputs) inputs[kv.Key] = kv.Value;
         foreach (var kv in Inputs) inputs[kv.Key] = kv.Value;
-        var options = new PlayOptions { Real = true, Quiet = skill.Quiet, Brain = _brain, Watch = _watch, Inputs = inputs };
+        // (and those he wrote himself from what you asked for, when that is still what is asked)
+        var each = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var st in skill.Steps)
+            if (Writes(st) && inputs.TryGetValue(st.Param, out var asked) && WrittenFor(skill, st.Param, asked) is { } w) each[st.Param] = w.Texts;
+        var options = new PlayOptions { Real = true, Quiet = skill.Quiet, Brain = _brain, Watch = _watch, Inputs = inputs, Each = each, Opening = _opening };
+        _opening = "";
         var player = _player = new Player(skill, new HostUi(this), options);
         Go(AutoPhase.Running);
         new Thread(() =>
@@ -371,8 +488,25 @@ public sealed class AutoHost : IDisposable
     /// <summary>The kill switch also listens at the keyboard itself (another app may own the shortcut): Ctrl+Alt+End.</summary>
     void OnKill(InEvent e)
     {
-        if (e.Kind != InKind.KeyDown || e.Ours || e.Vk != 0x23 /* End */) return;
-        if (Win32.GetAsyncKeyState(InputOut.VK_CONTROL) < 0 && Win32.GetAsyncKeyState(InputOut.VK_MENU) < 0) Stop();
+        if (e.Kind != InKind.KeyDown || e.Ours || e.Vk is not (0x23 /* End */ or 0x22 /* Page Down */)) return;
+        if (Win32.GetAsyncKeyState(InputOut.VK_CONTROL) >= 0 || Win32.GetAsyncKeyState(InputOut.VK_MENU) >= 0) return;
+        // Ctrl+Alt+End: stop. Ctrl+Alt+Page Down: leave this step, go on with the next (in a game that holds the
+        // mouse there is no button to click).
+        if (e.Vk == 0x23) Stop(); else SkipStep();
+    }
+
+    double _skippedAt = -10;
+    volatile bool _actSkip;
+
+    /// <summary>Leave the step he is on and go on with the next one (its button on the island, or Ctrl+Alt+Page Down).</summary>
+    public void SkipStep()
+    {
+        if (Phase != AutoPhase.Running || Asking != null) return;
+        // (a key held down repeats: one press is one step)
+        if (Now - _skippedAt < 0.7) return;
+        _skippedAt = Now;
+        Diag.Log("auto: skip asked");
+        if (_player is { } p) p.SkipStep(); else _actSkip = true;
     }
 
     /// <summary>Stop, now: a lesson ends (and is kept), a run ends and lets go of everything.</summary>
@@ -398,7 +532,7 @@ public sealed class AutoHost : IDisposable
 
     sealed class HostUi(AutoHost h) : RunUi
     {
-        public override void Started(Skill skill, int round, int rounds) { h.StepIndex = -1; Array.Clear(h.StepState); h.Post(new StageEvent("start")); }
+        public override void Started(Skill skill, int round, int rounds) { h.Round = round; h.Rounds = rounds; h.StepIndex = -1; Array.Clear(h.StepState); h.Post(new StageEvent("start")); }
         Win32.RECT? _about;
         bool _wasTold;
         public override void Status(string text, bool warn = false) { h.Status = text; h.StatusWarn = warn; h.Post(new StageEvent("status", Text: text, Ok: !warn)); }
@@ -469,6 +603,7 @@ public sealed class AutoHost : IDisposable
         var export = DemoSkill();
         export.Runs = 6; export.LastResult = "5 steps · 38 s";
         var report = new Skill { Id = "demo-report", Name = "Post the weekly report", Runs = 12, LastResult = "4 steps · 21 s", Understood = true, Schedule = new ScheduleSpec { Kind = "daily", At = "09:00" } };
+        report.Rules.Add("Skip the numbers that are already in the chat");
         foreach (var goal in (string[])["Open the sales sheet", "Copy this week's numbers", "Paste them in the team chat", "Send"])
             report.Steps.Add(new Step { Kind = StepKind.Click, Goal = goal, Color = Skill.Colors[(report.Steps.Count + 2) % Skill.Colors.Length], Target = new Target { Name = goal, Type = "Button" } });
         var quest = new Skill { Id = "demo-quest", Name = "Daily quest", Runs = 3, LastResult = "3 steps · 1 min 12 s", Understood = true, Game = true };
@@ -485,6 +620,8 @@ public sealed class AutoHost : IDisposable
     {
         Begin(skill);
         var cts = _acting = new CancellationTokenSource();
+        bool show = ActShow || _actSlow;
+        _actSlow = false;
         Go(AutoPhase.Running);
         new Thread(() =>
         {
@@ -502,6 +639,7 @@ public sealed class AutoHost : IDisposable
                 for (int i = 0; i < n && !ct.IsCancellationRequested; i++)
                 {
                     var step = skill.Steps[i];
+                    _actSkip = false;
                     ui.StepStarted(i, step);
                     int x = (int)(sw * at[i % at.Length].X), y = (int)(sh * at[i % at.Length].Y);
                     if (i == 0 && StageOn)
@@ -511,6 +649,12 @@ public sealed class AutoHost : IDisposable
                         ct.WaitHandle.WaitOne(500);
                         Post(new StageEvent("was", x - (int)(sw * 0.08), y - (int)(sh * 0.07), step.Color));
                         Status = "Found it. The window moved.";
+                    }
+                    if (show && i == 2 && StageOn)
+                    {
+                        ui.Status($"Looking for {step.Target?.Name ?? step.Goal}…");
+                        ct.WaitHandle.WaitOne(3200);
+                        ui.Status("Found it.");
                     }
                     ui.Aim(i, step, new Spot(x, y, default, 1, "name", null, 0), ct).Wait(4000);
                     if (i == askAt || askAt < 0 && step.Risk == RiskLevel.Approve && !step.Allowed)
@@ -522,8 +666,15 @@ public sealed class AutoHost : IDisposable
                         if (answer.StartsWith("Always", StringComparison.Ordinal)) step.Allowed = true;
                     }
                     if (ct.IsCancellationRequested) break;
+                    if (_actSkip) { _actSkip = false; ui.StepDone(i, step, false, "you said skip"); continue; }
+                    if (show && i == 1 && StageOn)
+                    {
+                        ui.Status("Waiting for the page…");
+                        ct.WaitHandle.WaitOne(3600);
+                        ui.Status(step.Goal);
+                    }
                     ui.Pressed(i, step, x, y);
-                    ct.WaitHandle.WaitOne(620);
+                    ct.WaitHandle.WaitOne(show ? 2600 : 620);
                     ui.StepDone(i, step, true, "");
                     done++;
                     if (i == 3 && n > 4 && !ct.IsCancellationRequested)
@@ -555,9 +706,10 @@ public sealed class AutoHost : IDisposable
     /// <summary>On show: the island should ask for the text that differs each time (taken once by the island).</summary>
     public bool DemoFill;
 
-    public void Demo(string what)
+    public void Demo(string what, bool slow = false)
     {
         if (_player != null || _rec != null || _acting != null) return;
+        _actSlow = slow;
         var skill = DemoSkill(what is "ask" or "askin" or "risky");
         Skill = skill; Result = null; Asking = null; Paused = false; Due = null; Notice = null; TeachBlind = "";
         StepState = new int[skill.Steps.Count];
@@ -596,6 +748,8 @@ public sealed class AutoHost : IDisposable
             case "runin": skill.Game = true; Act(skill); break;
             case "askin": skill.Game = true; Act(skill, 4); break;
             case "done": Result = new RunResult(true, "Done", 5, 5, 1, 38); Go(AutoPhase.Done); break;
+            // (as after a job in a game: he never left the island)
+            case "donein": skill.Game = true; Result = new RunResult(true, "Done", 8, 9, 1, 190); Go(AutoPhase.Done); break;
             case "failed": Result = new RunResult(false, "I can't find “Export the video” in Reel", 4, 5, 0, 21, 4); Go(AutoPhase.Done); break;
             case "due": Go(AutoPhase.Idle); Due = (skill, Now + 10, true); break;
             case "soon": Go(AutoPhase.Idle); Due = (skill, Now + 10, false); break;
@@ -670,6 +824,120 @@ public sealed class AutoHost : IDisposable
         // (counted from now: a time of day that has just gone by waits for tomorrow)
         skill.Schedule.LastRun = DateTime.Now;
         Keep(skill);
+    }
+
+    /// <summary>The dashboard changed when it runs (what is not said stays as it was).</summary>
+    public void Reschedule(Skill skill, string? kind = null, string? at = null, int? minutes = null, int? days = null)
+    {
+        var sc = skill.Schedule;
+        if (kind != null) sc.Kind = kind;
+        if (at != null) sc.At = at;
+        if (minutes is { } m) sc.Minutes = Math.Clamp(m, 5, 24 * 60);
+        if (days is { } d && (d & 127) != 0) sc.Days = d & 127;
+        // (counted from now: a time of day that has just gone by waits for its next day)
+        sc.LastRun = DateTime.Now;
+        // (a notice that was up for the old time is dropped)
+        if (Due is { } due && due.Skill.Id == skill.Id) Due = null;
+        Changed(skill);
+    }
+
+    /// <summary>A step in words, added at the end: Claude does it by looking at the screen.</summary>
+    public Step? AddGoal(Skill skill, string text)
+    {
+        text = text.ReplaceLineEndings(" ").Trim();
+        if (text.Length == 0 || skill.Steps.Count >= 60 || Doing(skill)) return null;
+        var last = skill.Steps.LastOrDefault();
+        var step = new Step
+        {
+            Kind = StepKind.Goal, Goal = Learner.Short(char.ToUpperInvariant(text[0]) + text[1..], 60), Text = text, Added = true,
+            Window = last?.Window ?? new WindowSig(), Hardware = skill.Game, Color = Skill.Colors[skill.Steps.Count % Skill.Colors.Length],
+        };
+        // (the fixed rules have their say on what needs you, as for a taught step)
+        if (Risk.Judge(Learner.RiskOf(step, taught: true)) is { Ask: true } v) { step.Risk = RiskLevel.Approve; step.RiskWhy = v.Why; }
+        skill.Steps.Add(step);
+        Changed(skill);
+        return step;
+    }
+
+    /// <summary>One past run, for the dashboard: when, how it ended, and the first thing that was not as shown.</summary>
+    public sealed record PastRun(DateTime At, bool Ok, bool Stopped, string Line, string Note);
+
+    readonly Dictionary<string, (double At, List<PastRun> Runs)> _past = new();
+
+    /// <summary>The last runs of a skill, newest first (read from its run logs; kept a few seconds).</summary>
+    public List<PastRun> History(Skill skill, int max = 5)
+    {
+        if (_past.TryGetValue(skill.Id, out var have) && Now - have.At < 6) return have.Runs;
+        var list = new List<PastRun>();
+        if (MadeUp(skill))
+        {
+            // (on show: a made-up past)
+            var t = DateTime.Today;
+            list.Add(new PastRun(t.AddHours(9), true, false, skill.LastResult.Length > 0 ? skill.LastResult : "5 steps · 38 s", ""));
+            list.Add(new PastRun(t.AddDays(-1).AddHours(9), true, false, "5 steps · 41 s · 1 surprise handled", "A window I wasn't shown: “File already exists”"));
+            list.Add(new PastRun(t.AddDays(-2).AddHours(9).AddMinutes(2), false, true, "Stopped at step 3", ""));
+            list.Add(new PastRun(t.AddDays(-3).AddHours(9), true, false, "5 steps · 36 s", ""));
+        }
+        else try
+        {
+            string name = string.Concat(skill.Name.Where(ch => char.IsLetterOrDigit(ch) || ch is ' ' or '-')).Trim();
+            if (name.Length > 30) name = name[..30];
+            if (Directory.Exists(RunLog.Root))
+                foreach (var dir in Directory.GetDirectories(RunLog.Root).OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal))
+                {
+                    if (list.Count >= max) break;
+                    string folder = Path.GetFileName(dir);
+                    if (folder.Length < 15 || !DateTime.TryParseExact(folder[..15], "yyyyMMdd-HHmmss", null, System.Globalization.DateTimeStyles.None, out var at)) continue;
+                    string file = Path.Combine(dir, "run.jsonl");
+                    if (!File.Exists(file)) continue;
+                    string[] lines;
+                    try { lines = File.ReadAllLines(file); } catch { continue; }
+                    if (lines.Length == 0) continue;
+                    // (its first line names the skill: by its id in new logs, by its name in old ones)
+                    bool mine = false, named = false;
+                    try
+                    {
+                        using var first = System.Text.Json.JsonDocument.Parse(lines[0]);
+                        if (first.RootElement.TryGetProperty("data", out var d0) && d0.ValueKind == System.Text.Json.JsonValueKind.Object)
+                        {
+                            if (d0.TryGetProperty("id", out var id) && id.GetString() is { Length: > 0 } sid) { named = true; mine = sid == skill.Id; }
+                            else if (d0.TryGetProperty("skill", out var sn)) { named = true; mine = sn.GetString() == skill.Name; }
+                        }
+                    }
+                    catch { }
+                    if (!named) mine = name.Length > 0 && folder.Length > 16 && folder[16..] == name;
+                    if (!mine) continue;
+                    bool ok = false, stopped = false, ended = false; string line = "", note = "";
+                    foreach (var l in lines)
+                    {
+                        try
+                        {
+                            using var doc = System.Text.Json.JsonDocument.Parse(l);
+                            var root = doc.RootElement;
+                            string what = root.TryGetProperty("what", out var w) ? w.GetString() ?? "" : "";
+                            bool has = root.TryGetProperty("data", out var data) && data.ValueKind == System.Text.Json.JsonValueKind.Object;
+                            if (what == "surprise" && note.Length == 0 && has && data.TryGetProperty("detail", out var det)) note = det.GetString() ?? "";
+                            if (what == "end" && has)
+                            {
+                                ended = true;
+                                ok = data.TryGetProperty("Ok", out var o) && o.GetBoolean();
+                                string text = data.TryGetProperty("Text", out var tx) ? tx.GetString() ?? "" : "";
+                                int done = data.TryGetProperty("StepsDone", out var sd) ? sd.GetInt32() : 0;
+                                int surprises = data.TryGetProperty("Surprises", out var su) ? su.GetInt32() : 0;
+                                double secs = data.TryGetProperty("seconds", out var se) ? se.GetDouble() : 0;
+                                stopped = !ok && text is "Stopped" or "You stopped it";
+                                line = ok ? new RunResult(true, text, done, Math.Max(done, skill.Steps.Count(x => !x.Off)), surprises, secs).Line : stopped ? $"Stopped after {done} step{(done == 1 ? "" : "s")}" : text;
+                            }
+                        }
+                        catch { }
+                    }
+                    if (!ended) { line = "It did not finish"; }
+                    list.Add(new PastRun(at, ok, stopped, line, ok ? note : ""));
+                }
+        }
+        catch (Exception ex) { Diag.Log("auto: history: " + ex.Message); }
+        _past[skill.Id] = (Now, list);
+        return list;
     }
 
     public void Dispose()

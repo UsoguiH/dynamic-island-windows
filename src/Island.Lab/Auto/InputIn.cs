@@ -175,6 +175,13 @@ public sealed unsafe class InputIn : IDisposable
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
+    /// <summary>A pointer is drawn on the screen (in a game: a menu or a message is up, not the world).</summary>
+    public static bool PointerShown()
+    {
+        var ci = new CURSORINFO { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<CURSORINFO>() };
+        return !GetCursorInfo(ref ci) || (ci.flags & 1 /* CURSOR_SHOWING */) != 0 && ci.hCursor != 0;
+    }
+
     /// <summary>The pointer is hidden or held inside a window: a game is reading the mouse as motion, not as a position.</summary>
     public static bool PointerCaptured()
     {

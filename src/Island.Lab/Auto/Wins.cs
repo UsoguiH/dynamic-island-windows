@@ -20,6 +20,13 @@ public static unsafe class Wins
     /// <summary>The window belongs to the island itself (he never records or presses those).</summary>
     public static bool Ours(nint hwnd) => hwnd != 0 && PidOf(hwnd) == OwnPid;
 
+    /// <summary>
+    /// The window class of a game engine (Unreal, Unity, SDL, GLFW, LWJGL, Source, CryEngine, GameMaker, Godot): a
+    /// lesson in such a window is a lesson in a game even when it was all clicks (a daily reward, a menu), so that
+    /// Claude reads it as one. No game is named here: these are the engines thousands of them are built on.
+    /// </summary>
+    public static bool GameClass(string cls) => cls is "UnrealWindow" or "UnityWndClass" or "SDL_app" or "GLFW30" or "LWJGL" or "Valve001" or "CryENGINE" or "YYGameMakerYY" or "Engine" or "SFML_Window";
+
     public static bool IsBrowserExe(string exeName) => exeName is "chrome.exe" or "msedge.exe" or "firefox.exe" or "brave.exe" or "opera.exe" or "vivaldi.exe" or "arc.exe" or "chromium.exe";
 
     public static WinInfo? Describe(nint hwnd)

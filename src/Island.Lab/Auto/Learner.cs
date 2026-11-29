@@ -90,4 +90,52 @@ public static class Learner
         s = s.Trim();
         return s.Length <= n ? s : s[..(n - 1)].TrimEnd() + "…";
     }
+
+    /// <summary>A performance in words: which keys were held and tapped, what the mouse did, how long it took.</summary>
+    public static string MacroWords(List<MacroEvent> m)
+    {
+        if (m.Count == 0) return "nothing";
+        var down = new Dictionary<int, (double T, string Name)>();
+        var held = new Dictionary<string, (int N, double S)>();
+        var taps = new Dictionary<string, int>();
+        var order = new List<string>();
+        int[] buttons = new int[3];
+        long dx = 0, dy = 0; int wheel = 0;
+        foreach (var e in m)
+        {
+            switch (e.K)
+            {
+                case "kd": down.TryAdd(e.A * 2 + e.B, (e.T, e.Vk != 0 ? InputOut.KeyName(e.Vk) : "key " + e.A)); break;
+                case "ku":
+                    if (!down.Remove(e.A * 2 + e.B, out var d)) break;
+                    if (!order.Contains(d.Name)) order.Add(d.Name);
+                    if (e.T - d.T >= 0.35) { held.TryGetValue(d.Name, out var h); held[d.Name] = (h.N + 1, h.S + e.T - d.T); }
+                    else taps[d.Name] = taps.GetValueOrDefault(d.Name) + 1;
+                    break;
+                case "md": buttons[Math.Clamp(e.A, 0, 2)]++; break;
+                case "mv": dx += Math.Abs(e.A); dy += Math.Abs(e.B); break;
+                case "wh": wheel++; break;
+            }
+        }
+        var parts = new List<string>();
+        var hs = order.Where(held.ContainsKey).Select(n => $"{n} {held[n].N}× ({held[n].S:0.#} s in all)").ToList();
+        if (hs.Count > 0) parts.Add("held " + string.Join(", ", hs));
+        var ts = order.Where(taps.ContainsKey).Select(n => $"{n} {taps[n]}×").ToList();
+        if (ts.Count > 0) parts.Add("tapped " + string.Join(", ", ts));
+        string[] names = ["left", "right", "middle"];
+        var bs = Enumerable.Range(0, 3).Where(k => buttons[k] > 0).Select(k => $"{names[k]} {buttons[k]}×").ToList();
+        if (bs.Count > 0) parts.Add("mouse buttons: " + string.Join(", ", bs));
+        if (dx + dy > 40) parts.Add($"the mouse turned the view, with no pointer ({dx} px sideways and {dy} px up and down, all told)");
+        if (wheel > 0) parts.Add($"the wheel {wheel}×");
+        return $"{m[^1].T:0.#} s long" + (parts.Count > 0 ? ": " + string.Join("; ", parts) : "");
+    }
+
+    /// <summary>At most <paramref name="n"/> of a list, spread evenly, the first and the last among them.</summary>
+    public static List<T> Spread<T>(IReadOnlyList<T> all, int n)
+    {
+        if (all.Count <= n || n < 2) return all.ToList();
+        var pick = new List<T>();
+        for (int k = 0; k < n; k++) pick.Add(all[(int)Math.Round(k * (all.Count - 1) / (double)(n - 1))]);
+        return pick;
+    }
 }

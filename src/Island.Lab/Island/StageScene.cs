@@ -268,8 +268,8 @@ public abstract class StageScene : IDisposable
 
     // ---------------------------------------------------------------- speech bubble
 
-    /// <summary>A white speech bubble whose tail points at <paramref name="tail"/>; <paramref name="scale"/> pops it in.</summary>
-    protected void Bubble(Vector2 tail, string line1, string? line2, float scale, bool right = true)
+    /// <summary>A white speech bubble whose tail points at <paramref name="tail"/>; <paramref name="scale"/> pops it in. <paramref name="paper"/> and <paramref name="ink"/>: its own colours, where white would not show.</summary>
+    protected void Bubble(Vector2 tail, string line1, string? line2, float scale, bool right = true, Color4? paper = null, Color4? ink = null)
     {
         if (scale < 0.02f) return;
         float w1 = C.Measure(line1, 19, FontWeight.SemiBold), w2 = line2 != null ? C.Measure(line2, 14) : 0;
@@ -279,7 +279,7 @@ public abstract class StageScene : IDisposable
         var pivot = new Vector2(right ? bx + 22 : bx + bw - 22, by + bh);
         Ctx.Transform = Matrix3x2.CreateTranslation(-pivot) * Matrix3x2.CreateScale(scale) * Matrix3x2.CreateTranslation(pivot);
         var a = Math.Clamp(scale * 1.6f, 0, 1);
-        var fill = new Color4(0.97f, 0.97f, 0.98f, a);
+        var fill = paper is { } pc ? Canvas.WithA(pc, a) : new Color4(0.97f, 0.97f, 0.98f, a);
         C.Round(bx, by, bw, bh, 22, fill);
         // tail
         using (var geo = Gpu.D2DFactory.CreatePathGeometry())
@@ -295,8 +295,8 @@ public abstract class StageScene : IDisposable
             }
             Ctx.FillGeometry(geo, C.Brush(fill));
         }
-        C.Text(line1, bx + 20, by + 11, 19, new Color4(0.08f, 0.08f, 0.1f, a), FontWeight.SemiBold);
-        if (line2 != null) C.Text(line2, bx + 20, by + 40, 14, new Color4(0.35f, 0.35f, 0.4f, a));
+        C.Text(line1, bx + 20, by + 11, 19, ink is { } ic ? Canvas.WithA(ic, a) : new Color4(0.08f, 0.08f, 0.1f, a), FontWeight.SemiBold);
+        if (line2 != null) C.Text(line2, bx + 20, by + 40, 14, ink is { } ic2 ? Canvas.WithA(ic2, a * 0.65f) : new Color4(0.35f, 0.35f, 0.4f, a));
         Ctx.Transform = Matrix3x2.Identity;
     }
 

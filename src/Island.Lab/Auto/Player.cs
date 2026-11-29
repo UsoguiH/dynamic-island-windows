@@ -12,14 +12,26 @@ public sealed class PlayOptions
     /// <summary>Tests: where real input is not allowed, press by window message instead.</summary>
     public bool Messages;
     public IBrain? Brain;
+    /// <summary>Tests: what stands in for the game's window (the walker's eyes and hands), and for Claude pointing at things.</summary>
+    public Func<WinInfo, ISeat>? Seat;
+    public Func<Step, IGuide>? Guide;
     /// <summary>Listens for the user taking the mouse or keyboard back.</summary>
     public InputIn? Watch;
     /// <summary>Texts for the steps that are "different each time", by name.</summary>
     public Dictionary<string, string> Inputs = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// Texts he wrote himself from what you asked for, by name: one for each time round (asked for three things, the
+    /// job is done three times, each with its own). They come before <see cref="Inputs"/>.
+    /// </summary>
+    public Dictionary<string, List<string>> Each = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>What he says as he sets off ("Wrote 3 prompts").</summary>
+    public string Opening = "";
     /// <summary>Scales how long he waits for things (tests run with less).</summary>
     public double Patience = 1;
     /// <summary>Tests: is this program one Windows will not let us touch (it runs as administrator, we do not)?</summary>
     public Func<uint, bool> AboveUs = Win32.AboveUs;
+    /// <summary>A click at this point is on the island itself (its stop and skip buttons, an answer): never "you took over".</summary>
+    public Func<int, int, bool> OnIsland = (x, y) => Wins.Ours(Win32.Root(Win32.WindowFromPoint(new Win32.POINT(x, y))));
     /// <summary>You have this window (or a box of its own) in front: a key or a click of yours is in the app he is working in.</summary>
     public Func<nint, bool> UserIn = hwnd =>
     {
@@ -45,7 +57,7 @@ public sealed class PlayOptions
 /// the same gate. You touching the mouse or keyboard pauses him; <see cref="Stop"/> ends the run at once. When a run
 /// ends, however it ends, every key and button he was holding is let go.
 /// </summary>
-public sealed class Player
+public sealed partial class Player
 {
     readonly Skill _skill;
     readonly RunUi _ui;
@@ -53,7 +65,7 @@ public sealed class Player
     readonly CancellationTokenSource _cts = new();
     readonly HashSet<string> _lesson;
     RunLog _log = null!;
-    int _step, _surprises, _surprisesAt, _brainMoves;
+    int _step, _round, _surprises, _surprisesAt, _brainMoves;
     volatile bool _userWaited;          // he is waiting for you (a question, a password): your input is expected
 
     public Player(Skill skill, RunUi ui, PlayOptions options)
@@ -68,6 +80,40 @@ public sealed class Player
 
     /// <summary>Ends the run now (from any thread).</summary>
     public void Stop() { try { _cts.Cancel(); } catch { } }
+
+    /// <summary>The step he is on (from 0).</summary>
+    public int StepNow => _step;
+    volatile int _skipStep = -1;
+    /// <summary>The question to Claude that is out now, if any (a skip drops it).</summary>
+    volatile CancellationTokenSource? _thinking;
+    double _quietUntil;
+    sealed class SkipNow : Exception;
+
+    /// <summary>
+    /// You said: leave this step, go on with the next (what it was for is already done, or is not wanted this time).
+    /// He lets go of everything, and the step counts as skipped. A question to Claude that is still out is dropped.
+    /// </summary>
+    public void SkipStep()
+    {
+        _skipStep = _step;
+        try { _thinking?.Cancel(); } catch { }
+        // (the click or the keys that said so are yours, but they are not you taking over)
+        _quietUntil = _clock.Elapsed.TotalSeconds + 0.8;
+        _lastUser = _lastStrong = -100;
+    }
+
+    /// <summary>The skip you asked for, if it is for the step he is on: taken once.</summary>
+    void TakeSkip()
+    {
+        int want = _skipStep;
+        if (want < 0) return;
+        _skipStep = -1;
+        if (want != _step) return;                 // (it was for a step that has ended meanwhile)
+        _takeover = false;
+        InputOut.ReleaseAll();
+        _log.Write("skip asked", new { i = _step });
+        throw new SkipNow();
+    }
 
     sealed class StopRun(string why, bool user = false) : Exception(why) { public readonly bool User = user; }
 
@@ -97,22 +143,30 @@ public sealed class Player
     {
         var sw = Stopwatch.StartNew();
         _log = new RunLog(_skill);
-        _log.Write("run", new { skill = _skill.Name, steps = _skill.Steps.Count, real = _o.Real, quiet = _o.Quiet, brain = _o.Brain?.Available == true });
+        _log.Write("run", new { skill = _skill.Name, id = _skill.Id, steps = _skill.Steps.Count, real = _o.Real, quiet = _o.Quiet, brain = _o.Brain?.Available == true });
         Running = true;
         SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
         if (_o.Watch != null) _o.Watch.Event += OnInput;
-        int rounds = _o.Rounds >= 0 ? _o.Rounds : Math.Max(0, _skill.Repeat), done = 0, total = _skill.Steps.Count;
+        // (a step switched off in the dashboard is not part of the job: it is left out, and not counted)
+        int count = _skill.Steps.Count;
+        int rounds = _o.Rounds >= 0 ? _o.Rounds : Math.Max(0, _skill.Repeat), done = 0, total = _skill.Steps.Count(x => !x.Off);
+        // (he wrote several texts, one for each thing you asked for: once round for each)
+        if (rounds != 0 && _o.Each.Count > 0) rounds = Math.Max(rounds, _o.Each.Values.Max(l => l.Count));
         RunResult result;
         try
         {
-            if (total == 0) throw new StopRun("This skill has no steps");
+            if (count == 0) throw new StopRun("This skill has no steps");
+            if (total == 0) throw new StopRun("Every step of this one is switched off");
             for (int round = 0; rounds == 0 || round < rounds; round++)
             {
+                _round = round;
                 _ui.Started(_skill, round, rounds);
-                for (int i = 0; i < total; i++)
+                if (round == 0 && _o.Opening.Length > 0) { _log.Write("opening", new { _o.Opening }); _ui.Say(_o.Opening); }
+                for (int i = 0; i < count; i++)
                 {
                     _step = i;
                     var step = _skill.Steps[i];
+                    if (step.Off) { _log.Write("off", new { i }); _ui.StepDone(i, step, false, "switched off"); continue; }
                     _ui.StepStarted(i, step);
                     _log.Write("step", new { i, step.Kind, step.Goal });
                     bool ok = false; string note = "";
@@ -121,6 +175,8 @@ public sealed class Player
                         try { Check(); ok = DoStep(i, step, out note); break; }
                         // (starting again because you had your hands on it is not a failure of the step: it never runs out)
                         catch (Redo r) when (r.Yours || tries < 6) { if (!r.Yours) tries++; _log.Write("again", new { i }); }
+                        // (you said: leave this one)
+                        catch (SkipNow) { ok = false; note = "you said skip"; break; }
                     }
                     _log.Write(ok ? "done" : "skipped", new { i, note });
                     _ui.StepDone(i, step, ok, note);
@@ -173,6 +229,10 @@ public sealed class Player
     {
         if (e.Ours || e.Kind == InKind.RawMove) return;
         double now = _clock.Elapsed.TotalSeconds;
+        // (you have just told him to skip: that click, those keys and the hand going back are not a takeover)
+        if (now < _quietUntil) return;
+        // (a click on the island itself: its stop, its skip, an answer)
+        if (e.Kind is InKind.MouseDown or InKind.MouseUp) { try { if (_o.OnIsland(e.X, e.Y)) return; } catch { } }
         // (the click or the Enter that started the run is still on its way up, and the hand is leaving the mouse:
         //  that is not taking over. A new key or button going down is.)
         if (now < 0.9 && e.Kind is InKind.KeyUp or InKind.MouseUp or InKind.MouseMove) return;
@@ -227,6 +287,7 @@ public sealed class Player
     void Check(bool redo = true)
     {
         Ct.ThrowIfCancellationRequested();
+        TakeSkip();
         bool waited = false;
         if (_o.Real && !DesktopReachable())
         {
@@ -248,12 +309,13 @@ public sealed class Player
             {
                 double now = _clock.Elapsed.TotalSeconds;
                 bool still = now - _lastStrong >= _o.ResumeAfter && (!_hands || now - _lastUser >= Math.Min(_o.ResumeAfter, 1.5));
-                if (still) break;
+                if (still || _skipStep >= 0) break;
                 Sleep(150, check: false);
             }
             _takeover = false; _moved = 0;
             _ui.Resumed(); waited = true; yours = true;
             _log.Write("going on");
+            TakeSkip();
         }
         if (waited && redo) throw new Redo(yours);
     }
@@ -266,16 +328,39 @@ public sealed class Player
             double left = ms - sw.Elapsed.TotalMilliseconds;
             if (left <= 0) break;
             if (Ct.WaitHandle.WaitOne((int)Math.Min(left, 60))) Ct.ThrowIfCancellationRequested();
-            if (check && _takeover) Check();
+            if (check && (_takeover || _skipStep >= 0)) Check();
         }
     }
 
     // ================================================================ one step
 
+    static bool Taskbar(WindowSig w) => w.ExeName.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) && w.Class is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+
+    /// <summary>
+    /// A click on a taskbar button was only "go to that app". Its button is not hunted for: under a full-screen game
+    /// the taskbar is not even there, and pressing the button of an app that is already in front would put it away.
+    /// When the app the next steps happen in has a window, that window is brought to the front, or simply is there
+    /// already. Only when the app is not running is the taught click done (a pinned app is started by it).
+    /// </summary>
+    bool Summon(int i, Step step, out string note)
+    {
+        note = "";
+        if (!step.IsClick || !Taskbar(step.Window)) return false;
+        var next = _skill.Steps.Skip(i + 1).FirstOrDefault(x => !x.Off && x.Window.ExeName.Length > 0 && !Taskbar(x.Window));
+        if (next == null) return false;
+        if (Finder.Window(next.Window, Wins.All())?.Win is not { } win) return false;
+        Check();
+        bool front = Root(GetForegroundWindow()) == win.Hwnd;
+        if (!front) { _ui.Status($"Going to {(next.Window.AppName.Length > 0 ? next.Window.AppName : "the app")}"); BringUp(win); Sleep(250); }
+        note = front ? "it is already in front" : "brought it to the front";
+        return true;
+    }
+
     bool DoStep(int i, Step step, out string note)
     {
         note = "";
         _hands = false; _noRedo = false;
+        if (Summon(i, step, out note)) return true;
         switch (step.Kind)
         {
             case StepKind.Click: case StepKind.DoubleClick: case StepKind.RightClick: case StepKind.MiddleClick: return DoClick(i, step, out note);
@@ -306,6 +391,7 @@ public sealed class Player
         var sw = Stopwatch.StartNew();
         bool launched = false, patient = false, toldWaiting = false;
         int lost = 0;
+        Frame? stillPic = null; double stillSince = 0;
         double blockerSince = -1; nint blockerSeen = 0;
         string app = step.Window.AppName.Length > 0 ? step.Window.AppName : "the app";
         while (true)
@@ -391,7 +477,22 @@ public sealed class Player
                     continue;
                 }
             }
-            if (!patient && el > Math.Min(2.5, patience * 0.3)) { patient = true; Uia.WakeChromium(win.Hwnd); }
+            // In a game (nothing has a name there, he goes by the look), a screen that stands still will not bring the
+            // thing by itself: there is no point in waiting his patience out in front of a menu. He asks sooner.
+            if (_skill.Game && t.Name.Length == 0 && el > 2.5 && el < patience && _o.Brain is { Available: true })
+            {
+                var seenNow = Capture.SmallWindow(win.Hwnd, 240);
+                if (seenNow != null && stillPic != null && seenNow.W == stillPic.W && seenNow.H == stillPic.H && Vision.Changed(stillPic, seenNow) < 0.01)
+                {
+                    if (el - stillSince > 2.2) { _log.Write("still", new { i, seconds = Math.Round(el, 1) }); patience = el - 0.001; }
+                }
+                else { stillPic = seenNow; stillSince = el; }
+            }
+            if (!patient && el > Math.Min(2.5, patience * 0.3))
+            {
+                patient = true; Uia.WakeChromium(win.Hwnd);
+                if (!toldWaiting) _ui.Status(t.Label.Length > 0 ? $"Looking for “{Learner.Short(t.Label, 28)}”…" : "Looking for what you showed me…", true);
+            }
             if (el > patience)
             {
                 if (step.Optional) return new Sought(win, null, Skip: true);
@@ -403,7 +504,7 @@ public sealed class Player
                     case Outcome.Skip: return new Sought(win, null, Skip: true);
                 }
                 if (++lost >= 2) throw new StopRun(detail);
-                sw.Restart(); patience = 10 * _o.Patience; toldWaiting = false;
+                sw.Restart(); patience = 10 * _o.Patience; toldWaiting = false; stillPic = null; stillSince = 0;
             }
             Sleep(spot == null ? 260 : 170);
         }
@@ -455,6 +556,26 @@ public sealed class Player
         }
         return !_lesson.Contains(win.ExeName);
     }
+
+    /// <summary>
+    /// Would acting on this control leave what the lesson showed? In a browser it is the page that counts: a site the
+    /// lesson never went to. The browser's own frame (its tabs, its address bar, its buttons) is the same whatever
+    /// page happens to be open, so a step on it, in a browser the lesson used, is never outside. (2026-11-29: he
+    /// asked before pressing Chrome's "New Tab", the lesson's own first step, because another site was open in the
+    /// tab.) When Windows cannot say where the control is, he asks as before.
+    /// </summary>
+    bool Outside(WinInfo? win, UiaNode? on)
+    {
+        if (!Outside(win)) return false;
+        bool browser = win!.IsBrowser, ours = browser && _skill.Steps.Any(s => s.Window.ExeName.Equals(win.ExeName, StringComparison.OrdinalIgnoreCase));
+        bool? inPage = ours && on != null ? Uia.InPage(on) : null;
+        bool leaves = LeavesLesson(true, browser, ours, inPage);
+        if (!leaves) _log.Write("the browser's own frame", new { on = on?.Label ?? "", kind = on?.TypeName ?? "" });
+        return leaves;
+    }
+
+    /// <summary>The rule itself (see <see cref="Outside(WinInfo?, UiaNode?)"/>): the page is one the lesson never showed, and the control is not known to be the lesson's browser's own frame.</summary>
+    internal static bool LeavesLesson(bool pageOutside, bool browser, bool lessonBrowser, bool? inPage) => pageOutside && !(browser && lessonBrowser && inPage == false);
 
     // ================================================================ the risk gate
 
@@ -668,7 +789,7 @@ public sealed class Player
         if (sought.Skip) { note = "left out"; return false; }
         var (win, spot) = (sought.Win!, sought.Spot!);
         string label = spot.Node?.Label is { Length: > 0 } l ? l : step.Target.Label;
-        var input = Learner.RiskOf(step, taught: true, outside: Outside(win));
+        var input = Learner.RiskOf(step, taught: true, outside: Outside(win, spot.Node));
         input.Label = label; input.WindowTitle = win.Title; if (win.IsBrowser) input.Url = UrlOf(win.Hwnd);
         if (!Gate(i, step, input, win)) { note = "you said skip"; return false; }
         Check();
@@ -732,7 +853,7 @@ public sealed class Player
         if (sought.Skip) return false;
         var win = sought.Win!;
         var field = sought.Spot?.Node;
-        var input = Learner.RiskOf(step, taught: true, outside: Outside(win));
+        var input = Learner.RiskOf(step, taught: true, outside: Outside(win, field));
         input.Label = field?.Label ?? step.Target?.Label ?? ""; input.WindowTitle = win.Title;
         input.Password = step.Secret || field?.Password == true;
 
@@ -749,7 +870,9 @@ public sealed class Player
         string text = step.Text;
         if (step.Param.Length > 0)
         {
-            if (_o.Inputs.TryGetValue(step.Param, out var given)) text = given;
+            // (what he wrote himself from what you asked for: this round's)
+            if (_o.Each.TryGetValue(step.Param, out var wrote) && wrote.Count > 0) text = wrote[_round % wrote.Count];
+            else if (_o.Inputs.TryGetValue(step.Param, out var given)) text = given;
             // (nobody was asked this time, a run by the clock: what you gave the last time)
             else if (_skill.Inputs.FirstOrDefault(kv => string.Equals(kv.Key, step.Param, StringComparison.OrdinalIgnoreCase)) is { Key: not null } last) text = last.Value;
             // (a text that changes every time and was never given: what was taught is used, and said)
@@ -819,7 +942,8 @@ public sealed class Player
         if (sought.Done) return true;
         if (sought.Skip) return false;
         var win = sought.Win!;
-        var input = Learner.RiskOf(step, taught: true, outside: Outside(win));
+        // (keys go to whatever has the keyboard: the address bar is the browser's own, a box on a page is the page's)
+        var input = Learner.RiskOf(step, taught: true, outside: Outside(win, Outside(win) ? Uia.FocusedIn(win.Hwnd) : null));
         input.WindowTitle = win.Title; if (win.IsBrowser) input.Url = UrlOf(win.Hwnd);
         if (!Gate(i, step, input, win)) { note = "you said skip"; return false; }
         if (_o.Real) BringUp(win);
@@ -894,6 +1018,8 @@ public sealed class Player
         var input = Learner.RiskOf(step, taught: true, outside: Outside(win));
         if (!Gate(i, step, input, win)) return false;
         BringUp(win);
+        // with pictures of the game from the lesson, and Claude to look with: it is played for what it was for
+        if (step.Scenes.Count >= 2 && _o.Brain is { Available: true }) return PlayForGoal(i, step, win, macro, out note);
         WaitForScreen(step, win);
         Check();
         Hands();
@@ -905,11 +1031,168 @@ public sealed class Player
     }
 
     /// <summary>
+    /// The game shows now the screen it shows in a picture from the lesson: nearly every part of it is the same. (For
+    /// screens that stand still, a menu. Not a fingerprint of rough shapes: a hazy menu and a hazy desert have the same
+    /// one, and that sent a replay off from the wrong place.)
+    /// </summary>
+    static bool Alike(WinInfo win, Frame? pic)
+    {
+        if (pic == null) return false;
+        var now = Capture.WindowAsShown(win.Hwnd);
+        if (now == null || now.Blank()) return false;
+        var a = now.Resize(160, 90); var b = pic.Resize(160, 90);
+        return Vision.Changed(a, b) < 0.06 && Vision.HashDistance(Vision.Hash(a), Vision.Hash(b)) <= 6;
+    }
+
+    const int FilmSize = 640;
+
+    /// <summary>
+    /// What Claude is shown of a performance: the lesson's pictures (at most six, spread over it), and, after a replay,
+    /// the same moments of the replay. The last screen alone says little (a menu looks like a menu): what happened on
+    /// the way is what tells whether the replay did what the lesson did.
+    /// </summary>
+    List<(string, Frame)> FilmOf(Step step, Dictionary<int, Frame>? replay = null)
+    {
+        var film = new List<(string, Frame)>();
+        int n = step.Scenes.Count;
+        var picked = Learner.Spread(Enumerable.Range(0, n).ToList(), 6);
+        foreach (int k in picked)
+            if (_skill.Picture(step.Scenes[k].File) is { } pic)
+                film.Add(($"the lesson, {(k == 0 ? "as the owner began" : k == n - 1 ? "when the owner had finished" : $"{step.Scenes[k].T:0.#} s in")}", pic));
+        if (replay != null)
+            lock (replay)
+                foreach (int k in picked)
+                    if (replay.TryGetValue(k, out var pic))
+                        film.Add(($"the replay just now, {(k == 0 ? "as it began" : k == n - 1 ? "when it had finished" : $"{step.Scenes[k].T:0.#} s in")}", pic));
+        return film;
+    }
+
+    /// <summary>
+    /// A performance in a game (your keys and mouse, as you played them) is done for its aim, not for its keys.
+    /// Before: is the game where it was when you began? The same picture: yes. Anything else: Claude looks, clears what
+    /// is in the way, and when the game is somewhere else plays toward the aim itself. Then your hands are replayed,
+    /// with someone watching for what would make them pointless (the game closing, another window, a menu coming up).
+    /// After: Claude looks at the game next to the picture of how it ended in the lesson, and does what is missing.
+    /// "Done" is only said when the screen shows it. Steps that follow each other at once in the same game are one
+    /// flow of play: nothing is looked at between them (a look takes seconds, and the game does not wait).
+    /// </summary>
+    bool PlayForGoal(int i, Step step, WinInfo win, List<MacroEvent> macro, out string note)
+    {
+        note = "";
+        var first = _skill.Picture(step.Scenes[0].File);
+        // (no pointer on the screen as you began: the world, not a menu)
+        bool world = !step.Scenes[0].Pointer;
+        static bool Play(Step? s) => s is { Hardware: true, Kind: StepKind.Macro or StepKind.Keys };
+        var before = _skill.Steps.Take(i).LastOrDefault(x => !x.Off);
+        var after = _skill.Steps.Skip(i + 1).FirstOrDefault(x => !x.Off);
+        bool flowsIn = Play(before) && step.WaitBefore < 2.5, flowsOn = Play(after) && after!.WaitBefore < 2.5;
+        double own = Math.Min(step.WaitBefore, 6) * Math.Min(1, _o.Patience);
+
+        // You went to things and used them, and the lesson has the prompt of each: he goes there himself, from
+        // wherever the game is now (see ByPilot). When that is not his to do, or he could not: the old way below.
+        if (ByPilot(i, step, win, macro, flowsOn, out note) is { } went) return went;
+
+        if (flowsIn) Sleep(own * 1000);
+        else
+        {
+            // A menu is the same screen or it is not, and that is seen at once (he waits for it as long as you waited
+            // yourself). A world is never the same picture twice, and where you stand in it and which way you face
+            // decide what your keys do: Claude looks, every time.
+            var sw = Stopwatch.StartNew();
+            bool there = false;
+            if (world) Sleep(Math.Min(own, 1.5) * 1000);
+            else while (!(there = Alike(win, first)) && sw.Elapsed.TotalSeconds < own + 0.6) Sleep(150);
+            if (!there)
+            {
+                var o = Surprise(i, step, "perform_start", "", win, film: FilmOf(step), routine: true);
+                if (o == Outcome.StepDone) { note = "done by thinking"; return true; }
+                if (o == Outcome.Skip) return false;
+            }
+        }
+        for (int round = 0; ; round++)
+        {
+            Check();
+            if (!IsWindow(win.Hwnd)) throw new StopRun($"{(step.Window.AppName.Length > 0 ? step.Window.AppName : "The game")} closed");
+            win = Wins.Describe(win.Hwnd) ?? win;
+            BringUp(win);
+            Hands();
+            _ui.Pressed(i, step, win.Rect.Left + win.Rect.W / 2, win.Rect.Top + win.Rect.H / 2);
+            string? broke;
+            var seen = new Dictionary<int, Frame>();
+            try { broke = PlayMacro(macro, Watch(step, win, seen)); }
+            finally { InputOut.ReleaseAll(); }
+            if (broke == null && flowsOn) { note = $"played, {macro[^1].T:0.0} s"; return true; }
+            if (broke == null)
+            {
+                Sleep(600);                                      // (what came of it shows)
+                if (Capture.SmallWindow(win.Hwnd, FilmSize) is { } end) lock (seen) seen[step.Scenes.Count - 1] = end;
+            }
+            else _log.Write("broke off", new { i, why = broke });
+            var o = broke == null
+                ? Surprise(i, step, "perform_check", "", win, film: FilmOf(step, seen), routine: true)
+                : Surprise(i, step, "perform_broke", broke + ".", IsWindow(win.Hwnd) ? win : null, film: FilmOf(step));
+            if (o == Outcome.StepDone) { note = broke == null && round == 0 ? "played, and looked: it worked" : "done, with thinking"; return true; }
+            if (o == Outcome.Skip) return false;
+            if (round >= 2) throw new StopRun($"I played “{step.Goal}” three times and it did not come out as in the lesson");
+        }
+    }
+
+    /// <summary>
+    /// What is watched while your hands are replayed blind. It answers with why the replay is pointless from now on,
+    /// or null: the game's window is gone or has stopped answering, another app is in front, or a pointer is on the
+    /// screen in a stretch you played without one (the world then, a menu or a message now).
+    /// </summary>
+    Func<string?> Watch(Step step, WinInfo win, Dictionary<int, Frame>? film = null)
+    {
+        var sw = Stopwatch.StartNew();
+        double away = -1, hung = -1, shown = -1;
+        var scenes = step.Scenes;
+        int shot = 0;
+        return () =>
+        {
+            double t = sw.Elapsed.TotalSeconds;
+            // (a picture of the game at each moment the lesson has one: the film of the replay, for the look afterwards)
+            if (film != null)
+            {
+                int due = -1;
+                for (int k = shot; k < scenes.Count - 1 && scenes[k].T <= t + 0.08; k++) due = k;
+                if (due >= 0)
+                {
+                    if (Capture.SmallWindow(win.Hwnd, FilmSize) is { } f) lock (film) film[due] = f;
+                    shot = due + 1;
+                }
+            }
+            if (!IsWindow(win.Hwnd)) return "the game's window closed in the middle of it";
+            if (!IsHungAppWindow(win.Hwnd)) hung = -1; else if (hung < 0) hung = t; else if (t - hung > 8) return "the game stopped answering in the middle of it";
+            if (_o.NoFocus) return null;
+            nint fg = Root(GetForegroundWindow());
+            bool other = fg != 0 && fg != win.Hwnd && !Wins.Ours(fg) && PidOf(fg) != win.Pid;
+            if (!other) away = -1; else if (away < 0) away = t; else if (t - away > 0.6) return "another window came in front of the game in the middle of it";
+            GameScene? a = null, b = null;
+            foreach (var s in scenes) { if (s.T <= t) a = s; else { b = s; break; } }
+            bool none = (a ?? b) is { Pointer: false } && (b ?? a) is { Pointer: false };
+            if (!none || !InputIn.PointerShown()) shown = -1; else if (shown < 0) shown = t; else if (t - shown > 0.9) return "a menu or a message came up in the game in the middle of it";
+            return null;
+        };
+    }
+
+    /// <summary>
     /// Replays raw input with the timing it was recorded with (to about a millisecond). If you touch the mouse or
     /// keyboard, everything is let go at once and the step starts again when you are done.
     /// </summary>
-    void PlayMacro(List<MacroEvent> macro)
+    string? PlayMacro(List<MacroEvent> macro, Func<string?>? trip = null)
     {
+        // (someone to watch while he plays without seeing: the answer is why to stop, or nothing)
+        var wire = new Tripwire();
+        if (trip != null)
+            new Thread(() =>
+            {
+                while (!wire.Over)
+                {
+                    try { if (trip() is { } why) { wire.Why = why; return; } } catch { }
+                    Thread.Sleep(150);
+                }
+            }) { IsBackground = true, Name = "auto-watch", Priority = ThreadPriority.BelowNormal }.Start();
         // (Windows' clock ticks every ~16 ms unless asked: a combo needs better than that)
         timeBeginPeriod(1);
         InputOut.Warm();
@@ -925,28 +1208,33 @@ public sealed class Player
         // for as long as what the island allocates meanwhile fits in the room set aside.
         bool held = false;
         try { GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: false); held = GC.TryStartNoGCRegion(48L << 20); } catch { }
-        try { PlayTimed(macro, timer); }
+        try { PlayTimed(macro, timer, wire); }
         finally
         {
+            wire.Over = true;
             if (held) { try { if (System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion) GC.EndNoGCRegion(); } catch { } }
             SetThreadPriority(me, was is > -16 and < 16 ? was : 0); timeEndPeriod(1);
         }
+        return wire.Why;
     }
 
-    void PlayTimed(List<MacroEvent> macro, FineTimer timer)
+    sealed class Tripwire { public volatile string? Why; public volatile bool Over; }
+
+    void PlayTimed(List<MacroEvent> macro, FineTimer timer, Tripwire wire)
     {
         var sw = Stopwatch.StartNew();
         foreach (var e in macro)
         {
             while (true)
             {
+                if (wire.Why != null) { InputOut.ReleaseAll(); return; }
                 double left = e.T - sw.Elapsed.TotalSeconds;
                 if (left <= 0) break;
                 // sleep for most of the wait (in slices, so a stop or your hand on the mouse is noticed), then watch the clock for the
                 // last two milliseconds (a busy PC wakes a sleeper late; watching the clock does not depend on being woken)
                 if (left > 0.003) { if (timer.Wait(Math.Min(0.04, left - 0.002), Ct.WaitHandle)) Ct.ThrowIfCancellationRequested(); }
                 else Thread.SpinWait(30);
-                if (_takeover) { InputOut.ReleaseAll(); Check(); }
+                if (_takeover || _skipStep >= 0) { InputOut.ReleaseAll(); Check(); }
             }
             switch (e.K)
             {
@@ -976,22 +1264,32 @@ public sealed class Player
     /// Something does not fit the lesson. With the brain: it looks, and acts one move at a time until the way is clear
     /// (every move through the gate). Without it: the rules pick the answer that changes nothing, or you are asked.
     /// </summary>
-    Outcome Surprise(int i, Step step, string situation, string detail, WinInfo? about, Target? wanted = null)
+    Outcome Surprise(int i, Step step, string situation, string detail, WinInfo? about, Target? wanted = null, List<(string, Frame)>? film = null, bool routine = false)
     {
-        _surprises++;
-        _log.Write("surprise", new { i, situation, detail });
-        if (about != null) _ui.About(about.Rect);
-        _ui.Surprise(detail);
+        // (a look at the game before or after a performance is part of the step, not a surprise: it becomes one when Claude has to act)
+        bool counted = !routine;
+        if (counted) _surprises++;
+        _log.Write(routine ? "look" : "surprise", new { i, situation, detail });
+        if (!routine)
+        {
+            if (about != null) _ui.About(about.Rect);
+            _ui.Surprise(detail);
+        }
         var brain = _o.Brain;
-        if (brain is not { Available: true }) return ByRules(i, step, situation, detail, about);
+        // playing in a game: more turns, and quicker ones (he moves in short pieces and looks again)
+        bool play = _skill.Game && (step.Hardware || step.Kind is StepKind.Macro or StepKind.Goal);
+        string exe = about?.ExeName is { Length: > 0 } named ? named : step.Window.ExeName;
+        Outcome Alone() => situation switch { "perform_start" => Outcome.Resume, "perform_check" => Outcome.StepDone, _ => ByRules(i, step, situation, detail, about) };
+        if (brain is not { Available: true }) return Alone();
 
         var history = new List<string>();
         var sw = Stopwatch.StartNew();
-        for (int turn = 0; turn < 12; turn++)
+        int turns = play ? 40 : 12;
+        for (int turn = 0; turn < turns; turn++)
         {
             Check(redo: false);
-            if (_brainMoves >= 40) throw new StopRun("I needed to think too many times in this run: something is not right");
-            if (sw.Elapsed.TotalSeconds > 240) throw new StopRun(detail + " I could not sort it out in time.");
+            if (_brainMoves >= (_skill.Game ? 240 : 40)) throw new StopRun("I needed to think too many times in this run: something is not right");
+            if (sw.Elapsed.TotalSeconds > (play ? 600 : 240)) throw new StopRun((detail.Length > 0 ? detail + " " : "") + "I could not sort it out in time.");
             // ---- what he sees
             var all = Wins.All();
             WinInfo? win = about != null && IsWindow(about.Hwnd) && IsWindowVisible(about.Hwnd) ? Wins.Describe(about.Hwnd) : null;
@@ -1009,27 +1307,40 @@ public sealed class Player
             {
                 Situation = situation, Detail = detail, Skill = _skill, StepIndex = i, Window = win, History = history,
                 Url = win is { IsBrowser: true } ? UrlOf(win.Hwnd) : "", Picture = small, Scale = pic != null && small != null ? (double)small.W / pic.W : 1,
-                Outline = win != null && !Fullscreen(win.Hwnd) ? Uia.Outline(win.Hwnd, 110, 4000) : new(),
+                Outline = win != null && !play && !Fullscreen(win.Hwnd) ? Uia.Outline(win.Hwnd, 110, 4000) : new(),
                 Wanted = wanted != null ? _skill.Picture(wanted.Context.Length > 0 ? wanted.Context : wanted.Image) : null,
+                Film = turn == 0 && film != null ? film : new(),
+                Notes = _skill.Game && exe.Length > 0 ? GameNotes.Of(exe) : new(),
             };
             if (small != null && pic != null) { small.X = pic.X; small.Y = pic.Y; }
-            _ui.Status("Thinking…", true);
+            if (routine && history.Count == 0) _ui.Status("Looking at the game…"); else _ui.Status("Thinking…", true);
             _brainMoves++;
-            var move = brain.Next(ask, Ct);
+            BrainMove? move = null;
+            using (var thinking = CancellationTokenSource.CreateLinkedTokenSource(Ct))
+            {
+                _thinking = thinking;
+                try { if (_skipStep < 0) move = brain.Next(ask, thinking.Token); }
+                catch (OperationCanceledException) when (!Ct.IsCancellationRequested) { }
+                finally { _thinking = null; }
+            }
+            TakeSkip();
             Ct.ThrowIfCancellationRequested();
             if (move == null)
             {
                 _log.Write("the brain did not answer");
-                return history.Count == 0 ? ByRules(i, step, situation, detail, about) : throw new StopRun(detail + " Claude stopped answering.");
+                return history.Count == 0 ? Alone() : throw new StopRun((detail.Length > 0 ? detail + " " : "") + "Claude stopped answering.");
             }
+            if (film is { Count: > 0 } && turn == 0) _log.Write("film", new { i, pictures = film.Select(f => new { what = f.Item1, pic = _log.Picture(f.Item2, "film") }).ToArray() });
             _log.Write("brain", new { turn, move.See, move.Action, move.Element, move.X, move.Y, move.Label, move.Risk, move.Why, text = move.Text.Length, pic = _log.Picture(small, "saw") });
             if (move.Say.Length > 0) _ui.Say(move.Say);
+            if (_skill.Game && move.Note.Length > 0 && exe.Length > 0 && GameNotes.Add(exe, move.Note)) _log.Write("noted", new { move.Note });
+            if (!counted && move.Action is not ("step_done" or "resume" or "wait")) { counted = true; _surprises++; }
             switch (move.Action)
             {
                 case "resume": return Outcome.Resume;
                 case "step_done": return Outcome.StepDone;
                 case "skip": return Outcome.Skip;
-                case "fail": throw new StopRun(move.Why.Length > 0 ? move.Why : detail);
+                case "fail": throw new StopRun(move.Why.Length > 0 ? move.Why : detail.Length > 0 ? detail : $"I could not do “{step.Goal}”");
                 case "wait":
                     Sleep(Math.Clamp(move.Seconds, 0.3, 30) * 1000);
                     history.Add($"waited {move.Seconds:0.#} s");
@@ -1044,14 +1355,61 @@ public sealed class Player
                 }
             }
             history.Add(Perform(i, move, ask, win));
-            Sleep(650);
+            // (in a game: the rest of a short run of moves, one after the other, before the next look)
+            foreach (var next in move.Then.Take(5))
+            {
+                if (!play) { history.Add("\"then\" is only for games"); break; }
+                bool aimed = next.Action is "click" or "right_click" && next.X < 0 && next.Element <= 0;
+                if (next.Action is not ("hold" or "look" or "key" or "wait") && !aimed) { history.Add($"“{next.Action}” cannot come in \"then\": look again first"); break; }
+                Check(redo: false);
+                if (next.Action == "wait") { double secs = Math.Clamp(next.Seconds, 0.1, 10); Sleep(secs * 1000); history.Add($"waited {secs:0.#} s"); continue; }
+                history.Add(Perform(i, next, ask, win));
+            }
+            Sleep(play ? 300 : 650);
         }
-        throw new StopRun(detail + " I tried, and could not get past it.");
+        throw new StopRun((detail.Length > 0 ? detail + " " : $"“{step.Goal}”: ") + "I tried, and could not get past it.");
     }
 
     /// <summary>Carries out one move of the brain's, after the gate. Returns what happened, for the next thought.</summary>
     string Perform(int i, BrainMove move, BrainAsk ask, WinInfo? win)
     {
+        // ---- in a game: holding keys down, and turning the view (nothing on the screen is pressed, so there is nothing to gate)
+        if (move.Action is "hold" or "look")
+        {
+            if (!_skill.Game) return $"“{move.Action}” is only for games";
+            if (!_o.Real) return "I am not allowed to use the mouse or keyboard";
+            Check(redo: false);
+            _noRedo = true;
+            try
+            {
+                Hands();
+                if (win != null) BringUp(win);
+                if (move.Action == "look")
+                {
+                    int dx = Math.Clamp(move.X, -2400, 2400), dy = Math.Clamp(move.Y, -1200, 1200);
+                    // (in small pieces, the way a hand moves a mouse: a game reads one big jump badly)
+                    int n = Math.Max(1, (Math.Abs(dx) + Math.Abs(dy)) / 30), sx = 0, sy = 0;
+                    for (int k = 1; k <= n; k++)
+                    {
+                        int tx = dx * k / n, ty = dy * k / n;
+                        InputOut.MoveRelative(tx - sx, ty - sy);
+                        sx = tx; sy = ty;
+                        Sleep(8, check: false);
+                    }
+                    return $"turned the view {Math.Abs(dx)} {(dx < 0 ? "left" : "right")}, {Math.Abs(dy)} {(dy < 0 ? "up" : "down")}";
+                }
+                // (never the keys that close or leave an app)
+                if (move.Keys.Any(k => k.Trim().ToLowerInvariant() is "alt" or "win" or "lwin" or "rwin" or "f4" or "delete" or "del")) return "I do not hold that key down";
+                var held = move.Keys.Select(InputOut.KeyFromName).ToList();
+                if (held.Count == 0 || held.Any(k => k == 0)) return $"I don't know the key “{string.Join("+", move.Keys)}”";
+                double secs = Math.Clamp(move.Seconds > 0 ? move.Seconds : 0.5, 0.05, 4);
+                try { foreach (int k in held) InputOut.Key(k, true, true); Sleep(secs * 1000, check: false); }
+                finally { for (int k = held.Count - 1; k >= 0; k--) InputOut.Key(held[k], false, true); }
+                return $"held {string.Join("+", move.Keys)} for {secs:0.0} s";
+            }
+            finally { _noRedo = false; }
+        }
+
         // ---- where: a named control (what Windows says it is counts, not what the brain says), or a point in the picture
         UiaNode? node = move.Element > 0 && move.Element <= ask.Outline.Count ? ask.Outline[move.Element - 1].Node : null;
         int x = int.MinValue, y = 0;
@@ -1080,6 +1438,15 @@ public sealed class Player
         {
             case "click": case "double_click": case "right_click":
             {
+                // (in a game, a click with no place is the mouse button pressed where the view is aimed)
+                if (x == int.MinValue && _skill.Game && _o.Real && move.Action != "double_click")
+                {
+                    Hands();
+                    if (win != null) BringUp(win);
+                    var mb = move.Action == "right_click" ? MouseButton.Right : MouseButton.Left;
+                    try { InputOut.Button(mb, true); Sleep(70, check: false); } finally { InputOut.Button(mb, false); }
+                    return "pressed the mouse button";
+                }
                 if (x == int.MinValue || at == null) return "that click had no place: give an element number or a point in the picture";
                 var spot = new Spot(x, y, node?.Rect ?? default, 1, "brain", node, at.Hwnd);
                 try { _ui.Aim(i, _skill.Steps[i], spot, Ct).Wait(Ct); } catch (AggregateException a) when (a.InnerException is OperationCanceledException) { throw new OperationCanceledException(); }

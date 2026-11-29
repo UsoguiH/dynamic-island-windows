@@ -507,7 +507,9 @@ public sealed class IslandModel
         // the hello is over: the welcome closes (the island's own Bloub is never shown in it; he takes over as it folds away)
         if (greet && !Hovered && Film.GreetedFor > 0) { SetMode(_beforeAlert == Mode.Alert ? Base : _beforeAlert); greet = false; }   // (no pause on his last pose)
         // (while he is out at your pointer the film goes on, whatever the island shows, until he lands)
-        if (!Film.Out && (Film.Now == OrbFilm.Clip.Greet && !greet || Film.Now is OrbFilm.Clip.File or OrbFilm.Clip.Done && !file)) Film.Stop();
+        // (…and after a job in a game, where Finished plays in the Done pill)
+        bool skillDone = Mode == Mode.Skill && Skills.FilmDone;
+        if (!Film.Out && (Film.Now == OrbFilm.Clip.Greet && !greet || Film.Now is OrbFilm.Clip.File or OrbFilm.Clip.Done && !file && !skillDone)) Film.Stop();
         if (Film.Now == OrbFilm.Clip.Slot && !slot) Film.CloseSlot();
         bool playing = Film.Active;
         Film.Step(dt);

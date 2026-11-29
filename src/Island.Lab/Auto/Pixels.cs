@@ -255,6 +255,39 @@ public static unsafe class Capture
         return Screen(FrameRect(hwnd));
     }
 
+    /// <summary>
+    /// A part of the desktop as it is shown, made small while it is taken: no full-size picture is ever held. For looks
+    /// taken while keys are being played to the millisecond (a big picture is a big piece of memory, and memory being
+    /// tidied in the middle of a combo costs a late key).
+    /// </summary>
+    public static Frame? Small(RECT r, int maxW)
+    {
+        var v = VirtualScreen();
+        int x0 = Math.Max(r.Left, v.Left), y0 = Math.Max(r.Top, v.Top), x1 = Math.Min(r.Right, v.Right), y1 = Math.Min(r.Bottom, v.Bottom);
+        if (x1 <= x0 || y1 <= y0) return null;
+        int sw = x1 - x0, sh = y1 - y0;
+        double k = Math.Min(1, (double)maxW / sw);
+        int w = Math.Max(1, (int)Math.Round(sw * k)), h = Math.Max(1, (int)Math.Round(sh * k));
+        nint screen = GetDC(0);
+        if (screen == 0) return null;
+        try
+        {
+            return Grab(screen, x0, y0, w, h, (mem, dw, dh) =>
+            {
+                SetStretchBltMode(mem, 4 /* HALFTONE */);
+                return StretchBlt(mem, 0, 0, dw, dh, screen, x0, y0, sw, sh, SRCCOPY | CAPTUREBLT);
+            }, x0, y0);
+        }
+        finally { ReleaseDC(0, screen); }
+    }
+
+    /// <summary>What you would see where the window is, small (see <see cref="Small"/>).</summary>
+    public static Frame? SmallWindow(nint hwnd, int maxW)
+    {
+        if (hwnd == 0 || !IsWindow(hwnd) || IsIconic(hwnd)) return null;
+        return Small(FrameRect(hwnd), maxW);
+    }
+
     static Frame? Grab(nint screen, int sx, int sy, int w, int h, Func<nint, int, int, bool> draw, int ox, int oy)
     {
         if (w <= 0 || h <= 0 || (long)w * h > 80_000_000) return null;

@@ -303,7 +303,7 @@ public sealed class FrameRenderer : IDisposable
                 Scenes.LibraryMoons(c, m, front: false, bop);
                 // (building a tab, he squashes, jumps and flips)
                 // (…and in the New agent form his head tilts with each question, and he hops when you choose)
-                c.Transform = m.Team.FormXf(m, face) * m.Maker.BloubXf(m);
+                c.Transform = m.Team.FormXf(m, face) * m.Maker.BloubXf(m) * m.Skills.BloubXf(m, face, faceR);
                 // (while a film state, or the send-off, covers him completely he is not drawn under it)
                 if (!m.Film.Covers && !m.Team.Parting.Covers)
                     c.Bloub(_bloub, m.Bloub.Engine.Sample(m.Clock),

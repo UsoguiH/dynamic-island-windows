@@ -60,6 +60,8 @@ static class Program
         if (Array.IndexOf(argv, "--auto-fixture") > 0) { Environment.ExitCode = Auto.Fixture.Run(argv); return; }
         // `IslandLab --auto-test <result file> [name filters] [--real] [--claude]`: the automation's self-test (dev; see Auto/SelfTest)
         if (Array.IndexOf(argv, "--auto-test") > 0) { Environment.ExitCode = Auto.SelfTest.Run(argv); return; }
+        // `IslandLab --gauntlet <result file> [how many] [first seed]`: the player against hundreds of made-up games (dev; see Auto/Gauntlet)
+        if (Array.IndexOf(argv, "--gauntlet") > 0) { Environment.ExitCode = Auto.Gauntlet.Run(argv); return; }
         // One island at a time: launching it again (shortcut, Start menu) just opens the running one.
         _single = new Mutex(true, "IslandLab.SingleInstance", out bool first);
         // measuring: the instance just killed may still be letting go of the mutex
@@ -127,6 +129,10 @@ static class Program
         // "Show Bloub once": Ctrl+Alt+T starts and ends a lesson; Ctrl+Alt+End stops whatever he is doing, at once
         // (the second one is his only while he is busy: other programs use it too, a remote desktop for one)
         Diag.Log("hotkey Ctrl+Alt+T (teach): " + RegisterHotKey(_hwnd, 110, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'T'));
+        // The automation's animation, to look at: Ctrl+Alt+P plays a pretend job from start to end, slowly (nothing is
+        // pressed anywhere); again stops it. First free key wins.
+        foreach (char k in "PUM")
+            if (RegisterHotKey(_hwnd, 112, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, k)) { Diag.Log("hotkey Ctrl+Alt+" + k + " (play the automation's animation)"); break; }
         // Auto-retract: first free key wins (Ctrl+Alt+R is often taken by other apps).
         foreach (char k in "HRJ")
             if (RegisterHotKey(_hwnd, 102, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, k)) { _retractKey = k; break; }
@@ -311,7 +317,11 @@ static class Program
                 w.Frame(dt, sp);
                 // ISLAND_STAGESHOT="0.9,1.6,2.7:C:\out\intro": saves the stage's own frame at those moments (to check a scene without filming the screen)
                 if (_stageShots is { } ss && _stageShot < ss.Times.Length && w.Clock >= ss.Times[_stageShot])
+                {
+                    // (saving takes longer than a frame: the moment each one was really taken is written beside them)
+                    File.AppendAllText(ss.Prefix + "-times.txt", FormattableString.Invariant($"{_stageShot} {w.Clock:F4}") + "\n");
                     Shot.Save(_welcome.Value.gpu, $"{ss.Prefix}{_stageShot++}.png");
+                }
                 // (back in the island, he is the island's again; the stage may stay a moment for what is still in the air)
                 if (w.Handed && !_stageHanded) { _stageHanded = true; landed(); }
                 if (w.Landed) { bool told = _stageHanded; _stageHanded = false; EndWelcome(); if (!told) landed(); }
@@ -666,9 +676,14 @@ static class Program
             case (char)22:                                      // Ctrl+V
                 if (Shell.GetClipboard(_hwnd) is { } clip) f.Insert(clip);
                 break;
-            case (char)13: if (f == _model.Skills.Field) _model.Skills.FillGo(_model); else _model.Team.Submit(_model, f); break;
+            case (char)13:
+                if (f == _model.Skills.Field) _model.Skills.FillGo(_model);
+                else if (f == _model.Skills.Au.Field) _model.Skills.Au.Enter(_model);
+                else _model.Team.Submit(_model, f);
+                break;
             case (char)27:
                 if (f == _model.Skills.Field) { _model.Skills.FillCancel(_model); break; }
+                if (f == _model.Skills.Au.Field) { _model.Skills.Au.Escape(_model); break; }
                 if (f == _model.Tabs.TaskField) f.Clear();
                 _model.FocusField(null);
                 break;
@@ -966,6 +981,12 @@ static class Program
             case 107: _model.Team.DoneDemo(_model); break;             // "done", shown in the island itself: the film's Finished
             case 110: _model.Skills.Teach(_model); break;                // Ctrl+Alt+T: show him once (again: the lesson is over)
             case 111: Auto.AutoHost.I.Stop(); break;                     // Ctrl+Alt+End: he stops, whatever he is doing
+            // Ctrl+Alt+P: a pretend job, acted out slowly, to look at his animation (again: it stops). Never while a real
+            // job or a lesson is going: that one is left alone.
+            case 112:
+                if (Auto.AutoHost.I.Acting) Auto.AutoHost.I.Stop();
+                else Auto.AutoHost.I.Demo("run", slow: true);
+                break;
             case 101:
                 SetReserved(!_model.ReserveMode);
                 _model.ShowInfo(_model.ReserveMode ? "Reserved bar" : "Floating",

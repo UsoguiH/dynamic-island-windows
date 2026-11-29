@@ -104,7 +104,7 @@ public sealed class Recorder : IDisposable
         FinishExpect();
         DropStopChord();
         for (int i = 0; i < _skill.Steps.Count; i++) _skill.Steps[i].Color = Skill.Colors[i % Skill.Colors.Length];
-        _skill.Game = _skill.Steps.Any(s => s.Hardware);
+        _skill.Game = _skill.Steps.Any(s => s.Hardware || Wins.GameClass(s.Window.Class));
         if (_skill.Created == default) _skill.Created = DateTime.Now;
         if (_skill.Name.Length == 0) _skill.Name = Learner.NameFor(_skill);
         SkillStore.Save(_skill);
@@ -128,7 +128,7 @@ public sealed class Recorder : IDisposable
 
     void Eyes()
     {
-        double nextShot = 0, nextWins = 0;
+        double nextShot = 0, nextWins = 0, nextSmall = 0;
         while (!_stop)
         {
             double now = Now;
@@ -136,10 +136,20 @@ public sealed class Recorder : IDisposable
             {
                 POINT at;
                 if (_ptrKnown) at = new POINT(_ptrX, _ptrY); else GetCursorPos(out at);
+                // (while you play in a game: the game's window, small, a few times a second; the newest few are kept,
+                // so that the moment before each key you press there can be looked at afterwards)
+                if (!Blind && _macro != null && _macroWin is { } playing && now >= nextSmall)
+                {
+                    nextSmall = now + 0.15;
+                    if (Capture.SmallWindow(playing.Hwnd, 640) is { } small)
+                        lock (_small) { _small.Add((now, small)); while (_small.Count > 5) _small.RemoveAt(0); }
+                }
                 if (now >= nextShot)
                 {
                     nextShot = now + 0.2;
                     if (Capture.Screen(MonitorAt(at.X, at.Y)) is { } f)
+                    {
+                        TakeScene(now, f);
                         lock (_shots)
                         {
                             // (while the pointer rests, only the two newest pictures of that rest are kept: the ones from
@@ -150,6 +160,7 @@ public sealed class Recorder : IDisposable
                             _shots.Add(new Shot(now, f, at.X, at.Y));
                             while (_shots.Count > 6) _shots.RemoveAt(0);
                         }
+                    }
                 }
                 // the pointer rests (or crawls): what is it on?
                 bool rested = (double)(Stopwatch.GetTimestamp() - Volatile.Read(ref _ptrMoved)) / Stopwatch.Frequency > 0.07;
@@ -249,7 +260,7 @@ public sealed class Recorder : IDisposable
         if (OnIsland(e.X, e.Y)) { _ignoreUp = true; return; }
         _ignoreUp = false;
         // a game holding the pointer: a button is a trigger, not a click on something
-        if (Captured() && !Blind) { StartMacro(t, captured: true); AddMacro(t, "md", (int)e.Button, 0); return; }
+        if (Captured() && !Blind) { StartMacro(t, captured: true); AddMacro(t, "md", (int)e.Button, 0); KeepBeatShot(t, (int)e.Button switch { 0 => 1, 1 => 2, _ => 4 }); return; }
         FlushKeys();
         var win = WinAt(e.X, e.Y);
         if (win == null) { _ignoreUp = true; return; }
@@ -368,7 +379,7 @@ public sealed class Recorder : IDisposable
         if (_macro != null && t - _macroLast > 1.5 && _down.All(k => k == vk)) FlushKeys();   // (the keyboard was quiet: that performance is over)
         if (_macro != null)
         {
-            if (!repeat) AddMacro(t, "kd", e.Scan, e.Extended ? 1 : 0, vk);
+            if (!repeat) { AddMacro(t, "kd", e.Scan, e.Extended ? 1 : 0, vk); KeepBeatShot(t, vk); }
             return;
         }
         bool ctrl = _mods.Contains(InputOut.VK_CONTROL), alt = _mods.Contains(InputOut.VK_MENU), win = _mods.Contains(InputOut.VK_LWIN);
@@ -470,7 +481,157 @@ public sealed class Recorder : IDisposable
         if (_macro != null) { _macroCaptured |= captured; return; }
         FlushKeys(); FinishExpect();
         _macro = new List<MacroEvent>(); _macroCaptured = captured; _macroT0 = t; _macroLast = t;
+        DropBeats();
         _macroWin ??= Front();
+        // (the game as it was just before your first key: where the performance begins)
+        lock (_seen)
+        {
+            _seen.Clear(); _seenGap = SceneGap; _seenNext = 0;
+            if (!Blind && _macroWin is { } w && ScreenAt(t, w.Rect) is { } before)
+            {
+                _seen.Add(new Seen(0, before.Fit(SceneSize, out _), InputIn.PointerShown()));
+                _seenNext = SceneGap;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ a performance in a game: what the game looked like while you played
+
+    sealed record Seen(double T, Frame F, bool Pointer);
+    readonly List<Seen> _seen = new();
+    double _seenNext, _seenGap = SceneGap;
+    const double SceneGap = 2.5;
+    const int MaxScenes = 12, SceneSize = 640;
+
+    /// <summary>
+    /// The window as it was at a moment: the picture taken nearest to it, when there is one within half a second.
+    /// (Not "the newest one from before it": while the pointer rests, as it does in a game, only the first and the newest
+    /// picture of that rest are kept, and by the time a key is written down the newest is from after it. What is left
+    /// from before can be seconds old: the menu you had already closed.)
+    /// </summary>
+    Frame? ScreenAt(double t, RECT win)
+    {
+        lock (_shots)
+        {
+            Shot? best = null;
+            foreach (var s in _shots) if (best == null || Math.Abs(s.T - t) < Math.Abs(best.T - t)) best = s;
+            return best == null || Math.Abs(best.T - t) > 0.5 ? null : Cut(best.F, win);
+        }
+    }
+
+    static Frame? Cut(Frame screen, RECT win)
+    {
+        var pic = screen.Crop(win.Left - screen.X, win.Top - screen.Y, win.W, win.H);
+        return pic.W < 40 || pic.H < 40 ? null : pic;
+    }
+
+    /// <summary>
+    /// While you play in a game (raw keys and mouse are being written down), a small picture of the game every few
+    /// seconds. Your keys alone say nothing about what they were for; the pictures do: Claude reads the aim from them,
+    /// and a run can look whether it got there.
+    /// </summary>
+    void TakeScene(double now, Frame screen)
+    {
+        if (Blind) return;
+        lock (_seen)
+        {
+            if (_macro == null || _macroWin is not { } win) return;
+            double t = now - _macroT0;
+            if (t < _seenNext) return;
+            if (Cut(screen, win.Rect) is not { } pic) return;
+            _seen.Add(new Seen(Math.Max(0, t), pic.Fit(SceneSize, out _), InputIn.PointerShown()));
+            // (a long performance: every other picture goes, and they are taken half as often)
+            if (_seen.Count > MaxScenes) { for (int k = _seen.Count - 2; k > 0; k -= 2) _seen.RemoveAt(k); _seenGap *= 2; }
+            _seenNext = t + _seenGap;
+        }
+    }
+
+    /// <summary>The performance is over: its pictures go with the step, and the last one is the game as it is now.</summary>
+    void KeepScenes(Step step, WinInfo win)
+    {
+        List<Seen> all;
+        lock (_seen) { all = _seen.ToList(); _seen.Clear(); }
+        Shot? last;
+        lock (_shots) last = _shots.Count > 0 ? _shots[^1] : null;
+        if (last != null && last.T - _macroT0 > (all.Count > 0 ? all[^1].T : -1) + 0.25 && Cut(last.F, win.Rect) is { } after)
+            all.Add(new Seen(Math.Round(last.T - _macroT0, 2), after.Fit(SceneSize, out _), InputIn.PointerShown()));
+        if (all.Count < 2) return;
+        try
+        {
+            for (int k = 0; k < all.Count; k++)
+            {
+                string file = $"{_skill.Steps.Count}m{k}.png";
+                all[k].F.SavePng(Path.Combine(_skill.ImgFolder, file));
+                step.Scenes.Add(new GameScene { T = Math.Round(all[k].T, 2), File = file, Pointer = all[k].Pointer });
+            }
+        }
+        catch (Exception ex) { Diag.Log("auto: recorder scenes: " + ex.Message); step.Scenes.Clear(); }
+    }
+
+    readonly List<(double T, Frame F)> _small = new();
+    readonly List<(double T, int Vk, Frame F)> _beatShots = new();
+    readonly HashSet<int> _beatSkip = new();
+
+    /// <summary>A key went down while you play in a game: the game as it was a moment before is kept with it.</summary>
+    void KeepBeatShot(double t, int vk)
+    {
+        if (Blind || _macro == null) return;
+        Frame? pic = null;
+        lock (_small)
+            for (int k = _small.Count - 1; k >= 0 && pic == null; k--)
+                if (_small[k].T <= t + 0.02 && t - _small[k].T <= 0.8) pic = _small[k].F;
+        if (pic == null) return;
+        lock (_beatShots)
+        {
+            if (_beatSkip.Contains(vk)) return;
+            _beatShots.Add((t, vk, pic));
+            if (_beatShots.Count > 40)
+            {
+                // (a key pressed that often is a walking or a fighting key, not something done at a place)
+                int most = _beatShots.GroupBy(b => b.Vk).OrderByDescending(g => g.Count()).First().Key;
+                _beatShots.RemoveAll(b => b.Vk == most);
+                _beatSkip.Add(most);
+            }
+        }
+    }
+
+    void DropBeats()
+    {
+        lock (_beatShots) { _beatShots.Clear(); _beatSkip.Clear(); }
+        lock (_small) _small.Clear();
+    }
+
+    /// <summary>
+    /// The performance is over: the presses that were not walking (the key you held longest is the walking key, and
+    /// the keys that go with it on a keyboard step aside and back) go with the step, each with its picture. Nobody
+    /// walked, or there were more such presses than a walk to a few things has (a fight): none are kept, and the
+    /// performance is replayed as your hands played it.
+    /// </summary>
+    void KeepBeats(Step step, List<MacroEvent> m)
+    {
+        List<(double T, int Vk, Frame F)> all;
+        lock (_beatShots) { all = _beatShots.ToList(); _beatShots.Clear(); _beatSkip.Clear(); }
+        lock (_small) _small.Clear();
+        if (all.Count == 0) return;
+        var legs = Legs.From(m, []);
+        if (legs.Walk.Count == 0) return;
+        var walking = legs.Walk.Concat(legs.Side).Concat(legs.Back).ToHashSet();
+        var beats = all.Where(b => !walking.Contains(b.Vk) && b.T >= _macroT0).ToList();
+        if (beats.Count is 0 or > 12) return;
+        try
+        {
+            for (int k = 0; k < beats.Count; k++)
+            {
+                double at = Math.Round(beats[k].T - _macroT0, 3);
+                int vk = beats[k].Vk, button = vk == 1 ? 0 : vk == 2 ? 1 : 2;
+                bool mouse = vk is 1 or 2 or 4;
+                var up = m.FirstOrDefault(e => e.T > at - 0.005 && (mouse ? e.K == "mu" && e.A == button : e.K == "ku" && e.Vk == vk));
+                string file = $"{_skill.Steps.Count}b{k}.png";
+                beats[k].F.SavePng(Path.Combine(_skill.ImgFolder, file));
+                step.Beats.Add(new GameBeat { T = at, Vk = vk, Held = up != null ? Math.Round(Math.Max(0, up.T - at), 3) : 0, File = file });
+            }
+        }
+        catch (Exception ex) { Diag.Log("auto: recorder beats: " + ex.Message); step.Beats.Clear(); }
     }
 
     void AddMacro(double t, string kind, int a, int b, int vk = 0)
@@ -533,6 +694,8 @@ public sealed class Recorder : IDisposable
                 step.Keys = downs.Where(x => InputOut.IsModifier(x.Vk)).Select(x => InputOut.KeyName(InputOut.Plain(x.Vk))).Distinct().Append(InputOut.KeyName(downs.First(x => !InputOut.IsModifier(x.Vk)).Vk)).ToList();
             }
             else { step.Kind = StepKind.Macro; step.Macro = m; step.Seconds = Math.Round(m[^1].T, 2); }
+            if (step.Kind == StepKind.Macro && !Blind && win != null) KeepScenes(step, win);
+            if (step.Kind == StepKind.Macro && !Blind && win != null && step.Scenes.Count >= 2) KeepBeats(step, m); else DropBeats();
             Add(step, _curX, _curY, _macroLast, win, null, _macroT0);
         }
     }

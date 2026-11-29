@@ -254,6 +254,34 @@ public static class Uia
         return 0;
     }
 
+    /// <summary>
+    /// Is this control part of a page (the document a browser or an app shows), or of the program's own frame: its
+    /// tabs, its address bar, its toolbar? True: it is a document or has one above it. False: the way up to its
+    /// window has none. Null: Windows could not say.
+    /// </summary>
+    public static bool? InPage(UiaNode n, int timeoutMs = 1200) => n.El == null ? null : Run<bool?>(a =>
+    {
+        var walker = a.ControlViewWalker;
+        var p = n.El;
+        for (int depth = 0; p != null && depth < 90; depth++)
+        {
+            int type = I(() => p.CurrentControlType);
+            if (type == 0) return null;
+            if (type == Document) return true;
+            nint h = 0; try { h = p.CurrentNativeWindowHandle; } catch { }
+            if (type == Window && h != 0 && Root(h) == h) return false;
+            try { p = walker.GetParentElement(p); } catch { return null; }
+        }
+        return p == null ? false : null;
+    }, null, timeoutMs);
+
+    /// <summary>The control that has the keyboard, when it is in this window (null when it is somewhere else).</summary>
+    public static UiaNode? FocusedIn(nint window, int timeoutMs = 800) => Run<UiaNode?>(a =>
+    {
+        var e = a.GetFocusedElement();
+        return e == null || window == 0 || TopWindowOf(e) != Root(window) ? null : Describe(e, false);
+    }, null, timeoutMs);
+
     /// <summary>The control that has the keyboard right now (is it a password box?).</summary>
     public static UiaNode? Focused(int timeoutMs = 800) => Run<UiaNode?>(a =>
     {

@@ -157,7 +157,7 @@ public sealed class BloubHost
 
         // Eyes follow the cursor when it is anywhere near the top of the screen.
         // (…or the words you are typing into the New agent form)
-        Vector2? delta = m.Team.FormGaze(m) is { } words ? words - center : Vector2.Distance(m.Cursor, center) < 700 ? m.Cursor - center : null;
+        Vector2? delta = (m.Skills.FillGaze(m, center) ?? m.Team.FormGaze(m)) is { } words ? words - center : Vector2.Distance(m.Cursor, center) < 700 ? m.Cursor - center : null;
         _tracker.Update(Engine, now, delta, new Vector2(240, 150));
         Squish.Step((float)Math.Min(0.05, Math.Max(0, now - _lastStep)));
         _lastStep = now;
@@ -187,7 +187,8 @@ public sealed class BloubHost
             SkillView.Teach => (BloubState.Idle, BloubExpressionId.Attentif),
             // (thinking it over he keeps his face, as in the study: he looks up and away while his moons spin)
             SkillView.Think => (BloubState.Idle, BloubExpressionId.Attentif),
-            SkillView.Fill => (BloubState.Idle, BloubExpressionId.Curieux),
+            // (writing what you asked for, he is Grok Bot's thinking: three dots)
+            SkillView.Fill => m.Skills.WritingCard != null ? (BloubState.Thinking, BloubExpressionId.Attentif) : (BloubState.Idle, BloubExpressionId.Curieux),
             SkillView.Ask or SkillView.Due => (BloubState.Exclaim, BloubExpressionId.Surpris),
             // (done: his own resting face; the joy is in the spin, the tick and the confetti)
             SkillView.Done => Auto.AutoHost.I.Result?.Ok == false ? (BloubState.Idle, BloubExpressionId.Bof) : (BloubState.Idle, BloubExpressionId.Neutre),

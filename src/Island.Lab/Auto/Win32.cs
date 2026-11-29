@@ -338,6 +338,8 @@ public static unsafe class Win32
     [DllImport("gdi32")] public static extern nint SelectObject(nint dc, nint obj);
     [DllImport("gdi32")] public static extern bool DeleteObject(nint obj);
     [DllImport("gdi32")] public static extern bool BitBlt(nint dst, int x, int y, int w, int h, nint src, int sx, int sy, uint rop);
+    [DllImport("gdi32")] public static extern bool StretchBlt(nint dst, int x, int y, int w, int h, nint src, int sx, int sy, int sw, int sh, uint rop);
+    [DllImport("gdi32")] public static extern int SetStretchBltMode(nint dc, int mode);
     [DllImport("gdi32")] public static extern nint CreateDIBSection(nint dc, ref BITMAPINFOHEADER bmi, uint usage, out nint bits, nint section, uint offset);
     [DllImport("gdi32")] public static extern nint CreateSolidBrush(uint color);
     [DllImport("gdi32")] public static extern nint GetStockObject(int id);

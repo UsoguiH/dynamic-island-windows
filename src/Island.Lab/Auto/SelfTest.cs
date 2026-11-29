@@ -774,6 +774,13 @@ public static unsafe class SelfTest
             Asks(J("Password", kind: StepKind.Type, password: true), "private things", "typing in a password box");
             Asks(J("Card number", kind: StepKind.Type), "private things", "typing a card number");
             Asks(J("Notes", kind: StepKind.Type, outside: true), "leaving the lesson", "typing in a window he was not shown");
+            // the browser's own frame is not a page: "New Tab" is the same button whatever site is open in the tab
+            Check(!Player.LeavesLesson(true, true, true, false), "a taught press on the lesson's browser's own frame was taken for leaving the lesson");
+            Check(Player.LeavesLesson(true, true, true, true), "a press in a page of a site he was not shown was let through");
+            Check(Player.LeavesLesson(true, true, true, null), "a press Windows could not place was let through");
+            Check(Player.LeavesLesson(true, true, false, false), "the frame of a browser the lesson never used was let through");
+            Check(Player.LeavesLesson(true, false, false, false), "another program he was not shown was let through");
+            Check(!Player.LeavesLesson(false, true, true, true), "a page the lesson showed was taken for leaving it");
 
             Free(J("Export"), "Export");
             Free(J("Export video"), "Export video");
@@ -958,6 +965,37 @@ public static unsafe class SelfTest
             Eq(m.Macro[0].A, (int)MapVirtualKeyW('W', 0), "W's scan code");
         });
 
+        T("teach.scenes", () =>
+        {
+            // While you play in a game, he keeps pictures of the game: the first as you began, one every few
+            // seconds, the last when you had finished. (Your keys alone say nothing about what they were for.)
+            using var fx = new Fx("--game");
+            using var l = new Lesson();
+            GetWindowRect(fx.Hwnd, out var r);
+            l.Front(fx.Hwnd, Uia.At(r.Left + r.W / 2, r.Top + r.H / 2));
+            Thread.Sleep(700);                                  // (his eyes have seen the game before the first key)
+            l.Key('W', true, Stopwatch.GetTimestamp());
+            Thread.Sleep(3300);
+            l.Key('W', false, Stopwatch.GetTimestamp());
+            l.Key('F', true, Stopwatch.GetTimestamp()); Thread.Sleep(60); l.Key('F', false, Stopwatch.GetTimestamp());
+            Thread.Sleep(500);
+            l.Rec.Settle();
+            var skill = l.Stop();
+            Eq(skill.Steps.Count, 1, "steps (" + Steps(skill) + ")");
+            var m = skill.Steps[0];
+            Eq(m.Kind, StepKind.Macro, "kind");
+            Check(m.Scenes.Count is >= 3 and <= 4, $"{m.Scenes.Count} pictures of a performance of {m.Seconds:0.0} s: {string.Join(", ", m.Scenes.Select(x => x.T.ToString("0.0")))}");
+            Eq(m.Scenes[0].T, 0.0, "the first picture is the game as you began");
+            Check(m.Scenes[^1].T >= 3.2, $"the last picture is from {m.Scenes[^1].T:0.0} s: not from when you had finished");
+            foreach (var sc in m.Scenes)
+            {
+                var pic = skill.Picture(sc.File);
+                Check(pic is { W: > 100 and <= 640 } && !pic.Blank(), $"the picture {sc.File}: {(pic == null ? "not there" : pic.W + "x" + pic.H)}");
+            }
+            // what Claude is given to understand it by: the keys in words, and the pictures
+            Check(Learner.MacroWords(m.Macro!).Contains("held W 1×") && Learner.MacroWords(m.Macro!).Contains("tapped F 1×"), Learner.MacroWords(m.Macro!));
+        });
+
         T("teach.game.tap", () =>
         {
             using var fx = new Fx("--game");
@@ -1016,6 +1054,39 @@ public static unsafe class SelfTest
             // (a password is never one of them)
             typed.Secret = true;
             Eq(AutoHost.Wants(skill).Count, 0, "a password asked for as a text");
+        });
+
+        T("run.written", () =>
+        {
+            // which texts are his to write; and what he wrote from what you asked for is what is typed, one text each time round
+            Skill skill;
+            using (var teach = new Fx()) skill = TeachJob(teach);
+            var typed = skill.Steps.First(st => st.Kind == StepKind.Type);
+            typed.Param = "file name";
+            Check(!AutoHost.Writes(typed), "a short value (a file name) was taken for a text he writes himself");
+            Check(AutoHost.Writes(new Step { Kind = StepKind.Type, Param = "prompt", Text = "Create a flat logo for a coffee shop called Bean" }), "a request to an AI was not taken for a text he writes himself");
+            Eq(AutoHost.ToWrite(skill).Count, 0, "texts to write, for a value typed as given");
+            typed.Writes = true;
+            Check(AutoHost.Writes(typed), "the choice made on the step was not kept");
+            AutoHost.I.Give(skill, "file name", "two cuts");
+            Eq(AutoHost.ToWrite(skill).Count, 1, "texts to write");
+            skill.Written["File Name"] = new WrittenText { From = "two cuts", Texts = ["first cut", "second cut"] };
+            Eq(AutoHost.ToWrite(skill).Count, 0, "texts to write, when he already wrote from the same words");
+            Check(AutoHost.WrittenFor(skill, "file name", "something else") == null, "what he wrote from other words was offered");
+            using (var fx = new Fx())
+            {
+                var o = Quietly(); o.Inputs["file name"] = "two cuts"; o.Each["file name"] = ["first cut"]; o.Opening = "Wrote the name";
+                var ui = new TestUi();
+                var res = Run(skill, ui, o);
+                Check(res.Ok, $"the run failed at step {res.FailedStep + 1}: {res.Text} | {fx.Dump}");
+                Check(fx.Has("exported:MP4:1080p:first cut:"), "what he wrote was not what he typed: " + fx.Dump);
+                lock (ui.Said) Check(ui.Said.Contains("Wrote the name"), "he did not say what he had written");
+            }
+            // (the switch on a text step goes round its three kinds)
+            var kind = new Step { Kind = StepKind.Type, Text = "holiday" };
+            Island.SkillsUi.NextKind(kind); Check(kind.Param.Length > 0 && !AutoHost.Writes(kind), "first click: different each time, typed as given");
+            Island.SkillsUi.NextKind(kind); Check(AutoHost.Writes(kind), "second click: he writes it");
+            Island.SkillsUi.NextKind(kind); Check(kind.Param.Length == 0, "third click: the same every time again");
         });
 
         T("run.admin", () =>
@@ -1389,6 +1460,311 @@ public static unsafe class SelfTest
             Check(res3!.Ok && fx3.Has("exported:MP4:1080p:holiday:"), $"with you working beside him: {res3.Text} | {fx3.Dump}");
         });
 
+        T("run.skip", () =>
+        {
+            // "leave this step, go on with the next". Said as a step begins: nothing of it is pressed, and the rest of
+            // the job is done.
+            Skill skill;
+            using (var teach = new Fx()) skill = TeachJob(teach);
+            int n = skill.Steps.Count;
+            {
+                using var fx = new Fx();
+                var ui = new TestUi();
+                Player? player = null;
+                ui.OnStep = (i, _) => { if (i == 1) player!.SkipStep(); };
+                player = new Player(skill, ui, Quietly());
+                var res = player.Run();
+                Check(!fx.Has("format:MP4"), "the skipped step was done all the same: " + fx.Dump);
+                // (MOV: the format the app starts with, since choosing MP4 was the step left out)
+                Check(fx.Has("exported:MOV:1080p:holiday:"), "the rest of the job was not done: " + fx.Dump);
+                Eq(res.StepsDone, n - 1, "steps done"); Check(res.Ok, "the run: " + res.Text);
+                Check(ui.Notes.Contains("1:no:you said skip"), "the step was not told as skipped: " + string.Join(" | ", ui.Notes));
+                Eq(ui.Pauses, 0, "a skip is not you taking over: pauses");
+            }
+            // Said while he waits for a button that is still greyed out (it wakes up in 6 s): he lets go at once.
+            {
+                using var fx = new Fx("--disabled", "6000");
+                var ui = new TestUi();
+                var player = new Player(skill, ui, Quietly());
+                RunResult? res = null;
+                var t = new Thread(() => res = player.Run()); t.Start();
+                var sw = Stopwatch.StartNew();
+                while (player.StepNow < n - 1 && sw.ElapsedMilliseconds < 20000) Thread.Sleep(20);
+                Eq(player.StepNow, n - 1, "the step he is on when you say skip");
+                Thread.Sleep(500);
+                Check(t.IsAlive, "he did not wait for the greyed-out button: " + fx.Dump);
+                double asked = sw.Elapsed.TotalSeconds;
+                player.SkipStep();
+                Check(t.Join(20000), "the run never finished");
+                double took = sw.Elapsed.TotalSeconds - asked;
+                Check(took < 0.6, $"the skip took {took:0.00} s to be obeyed");
+                Check(!fx.Has("click:export video"), "the skipped step was done all the same: " + fx.Dump);
+                Eq(res!.StepsDone, n - 1, "steps done"); Check(res.Ok, "the run: " + res.Text);
+                Say($"      obeyed in {took * 1000:0} ms while he waited; {res.Line}");
+            }
+        });
+
+        T("run.summon", () =>
+        {
+            // A lesson that began with a click on the app's taskbar button ("go to the game"). That button is not
+            // hunted for: the app's window is there, so the step is done at once and the job goes on.
+            Skill skill;
+            using (var teach = new Fx()) skill = TeachJob(teach);
+            int n = skill.Steps.Count;
+            skill.Steps.Insert(0, new Step
+            {
+                Kind = StepKind.Click, Goal = "Open the running app", Color = Skill.Colors[5],
+                Window = new WindowSig { ExeName = "explorer.exe", Class = "Shell_TrayWnd", W = 1920, H = 40 },
+                Target = new Target { Name = "Reel - 1 running window", Type = "Button", W = 49, H = 40 },
+                Expect = new Expect { Kind = "change" },
+            });
+            using var fx = new Fx();
+            var ui = new TestUi();
+            var sw = Stopwatch.StartNew();
+            double first = -1;
+            ui.OnStep = (i, _) => { if (i == 1 && first < 0) first = sw.Elapsed.TotalSeconds; };
+            var res = Run(skill, ui, Quietly());
+            Check(res.Ok && fx.Has("exported:MP4:1080p:holiday:"), $"the job after the taskbar step: {res.Text} | {fx.Dump}");
+            Eq(res.StepsDone, n + 1, "steps done"); Eq(res.Surprises, 0, "surprises");
+            Check(ui.Notes.Count > 0 && ui.Notes[0].StartsWith("0:ok:", StringComparison.Ordinal) && ui.Notes[0].Contains("front"), "the taskbar step: " + (ui.Notes.Count > 0 ? ui.Notes[0] : "nothing"));
+            Check(first >= 0 && first < 2.5, $"the taskbar step took {first:0.0} s");
+            Say($"      the taskbar step: {ui.Notes[0]}, in {first:0.00} s");
+        });
+
+        T("game.words", () =>
+        {
+            // What a performance is in words, an answer with a run of moves, the notebook, and what Claude reads
+            // when he looks at the game after a performance.
+            int W = (int)MapVirtualKeyW('W', 0), F = (int)MapVirtualKeyW('F', 0);
+            var m = new List<MacroEvent>
+            {
+                new() { T = 0, K = "kd", A = W, Vk = 'W' }, new() { T = 1.5, K = "ku", A = W, Vk = 'W' },
+                new() { T = 1.6, K = "kd", A = F, Vk = 'F' }, new() { T = 1.7, K = "ku", A = F, Vk = 'F' },
+                new() { T = 1.8, K = "kd", A = F, Vk = 'F' }, new() { T = 1.9, K = "ku", A = F, Vk = 'F' },
+                new() { T = 2.0, K = "mv", A = 120, B = -30 }, new() { T = 2.1, K = "md", A = 0 }, new() { T = 2.2, K = "mu", A = 0 },
+            };
+            string words = Learner.MacroWords(m);
+            Check(words.StartsWith("2.2 s long") && words.Contains("held W 1× (1.5 s in all)") && words.Contains("tapped F 2×") && words.Contains("left 1×") && words.Contains("120 px sideways"), words);
+            Eq(string.Join(",", Learner.Spread(Enumerable.Range(0, 11).ToList(), 6)), "0,2,4,6,8,10", "pictures spread over a performance");
+            Check(Wins.GameClass("UnrealWindow") && Wins.GameClass("UnityWndClass") && !Wins.GameClass("Chrome_WidgetWin_1") && !Wins.GameClass("ReelFixture"), "which windows are a game engine's");
+
+            var move = Brain.Parse("""{"action":"hold","keys":["W","Shift"],"seconds":2,"then":[{"action":"look","x":250,"y":0},{"action":"key","keys":["F"]},{"action":"dance"}],"note":"F opens doors"}""");
+            Check(move is { Action: "hold", Then.Count: 2, Note: "F opens doors" } && move.Then[0] is { Action: "look", X: 250 } && move.Then[1].Keys.SequenceEqual(["F"]), "an answer with a run of moves was not read");
+
+            string game = "words-" + Guid.NewGuid().ToString("N")[..8] + ".exe";
+            Check(GameNotes.Add(game, "F opens doors"), "a note was not kept");
+            Check(!GameNotes.Add(game, "f opens doors."), "the same note was kept twice");
+            Check(GameNotes.Add(game, "F opens doors and chests"), "a fuller note did not take the old one's place");
+            Eq(GameNotes.Of(game).Count, 1, "notes"); Eq(GameNotes.Of(game)[0], "F opens doors and chests", "the note");
+            for (int k = 0; k < 40; k++) GameNotes.Add(game, $"Note number {k} about this game");
+            Eq(GameNotes.Of(game).Count, 24, "the notebook keeps the newest two dozen");
+            Check(GameNotes.Of("another-game.exe").Count == 0, "one game's notes are shown for another");
+
+            var skill = new Skill { Id = SkillStore.NewId(), Name = "Open the chest", Game = true, Controls = "W walks, F opens" };
+            skill.Steps.Add(new Step { Kind = StepKind.Macro, Goal = "Open the chest", Done = "The chest's window is open", Macro = m, Hardware = true });
+            string asked = Brain.Describe(new BrainAsk
+            {
+                Situation = "perform_check", Skill = skill, StepIndex = 0, Notes = ["F opens doors and chests"], Picture = new Frame(8, 8),
+                Film = [("the lesson, as the owner began", new Frame(8, 8)), ("the replay just now, as it began", new Frame(8, 8))],
+            });
+            Check(asked.Contains("THIS IS A GAME") && asked.Contains("it is done when: The chest's window is open") && asked.Contains("the owner's hands in it: 2.2 s long")
+                  && asked.Contains("W walks, F opens") && asked.Contains("F opens doors and chests") && asked.Contains("picture 2: the lesson, as the owner began") && asked.Contains("picture 3: the replay just now, as it began") && asked.Contains("An ending that merely looks alike"),
+                  Learner.Short(asked, 1200));
+            // what Claude understood of a performance is written onto it
+            Brain.Apply(skill, Brain.Object("""{"name":"Open the chest","summary":"Opens the chest by the door.","controls":"W walks forward, F opens what is in front","steps":[{"i":1,"goal":"Open the chest by the door","done":"The chest's loot window is on the screen"}]}""")!);
+            Eq(skill.Steps[0].Goal, "Open the chest by the door", "the performance's aim"); Eq(skill.Steps[0].Done, "The chest's loot window is on the screen", "what it looks like when done");
+            Eq(skill.Controls, "W walks forward, F opens what is in front", "the game's controls");
+        });
+
+        T("game.think", () =>
+        {
+            // A step in words, in a game: Claude holds keys down, turns the view and taps a key in one answer, is
+            // refused a key that would close the game, and says when it is done. (What would be sent to the game is
+            // caught here: nothing reaches the keyboard or the mouse.)
+            using var fx = new Fx("--game");
+            var w = Wins.Describe(fx.Hwnd)!;
+            var skill = new Skill { Id = SkillStore.NewId(), Name = "Collect", Game = true };
+            skill.Steps.Add(new Step { Kind = StepKind.Goal, Goal = "Walk to the chest", Text = "walk to the chest and open it", Window = Recorder.Sig(w), Hardware = true, Color = Skill.Colors[0] });
+            var said = new List<string>();
+            var brain = new ScriptBrain((ask, turn) =>
+            {
+                lock (said) said.Add(Brain.Describe(ask));
+                return turn switch
+                {
+                    0 => new BrainMove { Action = "hold", Keys = ["W", "Shift"], Seconds = 0.3, Then = [new BrainMove { Action = "look", X = 240, Y = -30 }, new BrainMove { Action = "key", Keys = ["F"] }, new BrainMove { Action = "click", X = 40, Y = 40 }] },
+                    1 => new BrainMove { Action = "hold", Keys = ["Alt", "F4"], Seconds = 1 },
+                    _ => new BrainMove { Action = "step_done", Note = "Look 240 turns the view a quarter" },
+                };
+            });
+            var o = Quietly(); o.Real = true; o.Messages = false; o.Brain = brain;
+            int sent = 0;
+            InputOut.Sink = _ => Interlocked.Increment(ref sent);
+            RunResult res;
+            try { res = Run(skill, new TestUi(), o); }
+            finally { InputOut.Sink = null; }
+            Check(res.Ok, "the run: " + res.Text);
+            Eq(brain.Calls, 3, "looks at the game");
+            // W and Shift down and up (4), the view in nine pieces, F down and up (2); nothing for Alt+F4, nothing for the click at a point
+            Check(sent >= 15 && sent <= 19, $"{sent} inputs were sent");
+            string last = said[^1];
+            Check(said[0].Contains("THIS IS A GAME"), "Claude is not told that this is a game");
+            Check(last.Contains("held W+Shift for 0.3 s") && last.Contains("turned the view 240 right, 30 up") && last.Contains("pressed F") && last.Contains("cannot come in \"then\"") && last.Contains("I do not hold that key down"),
+                  "what he did is not told back to Claude: " + Learner.Short(last[Math.Max(0, last.IndexOf("ALREADY TRIED", StringComparison.Ordinal))..], 600));
+            Check(GameNotes.Of(w.ExeName).Contains("Look 240 turns the view a quarter"), "what he noted about the game was not kept");
+        });
+
+        T("game.perform", () =>
+        {
+            // A performance in a game is played for what it was for, not for its keys.
+            int W = (int)MapVirtualKeyW('W', 0), F = (int)MapVirtualKeyW('F', 0);
+            // (a window that has only just opened is still fading in: the lesson's pictures are taken once it stands still)
+            Frame Still(nint hwnd)
+            {
+                Frame? was = null;
+                for (int k = 0; k < 20; k++)
+                {
+                    Thread.Sleep(150);
+                    var now = Capture.WindowAsShown(hwnd);
+                    if (now != null && was != null && Vision.Changed(was, now) < 0.001) return now;
+                    was = now;
+                }
+                return was ?? throw new InvalidOperationException("the test game was never pictured");
+            }
+            Skill Job(nint hwnd, Frame start, double seconds = 0.3)
+            {
+                var skill = new Skill { Id = SkillStore.NewId(), Name = "Open the chest", Game = true, Controls = "W walks, F opens" };
+                skill.Folder = Path.Combine(SkillStore.Root, skill.Id);
+                Directory.CreateDirectory(skill.ImgFolder);
+                start.Fit(640, out _).SavePng(Path.Combine(skill.ImgFolder, "0m0.png"));
+                Still(hwnd).Fit(640, out _).SavePng(Path.Combine(skill.ImgFolder, "0m1.png"));
+                skill.Steps.Add(new Step
+                {
+                    Kind = StepKind.Macro, Goal = "Open the chest", Done = "The chest's window is open", Hardware = true, Window = Recorder.Sig(Wins.Describe(hwnd)!), Color = Skill.Colors[0], Seconds = seconds,
+                    Macro =
+                    [
+                        new MacroEvent { T = 0, K = "kd", A = W, Vk = 'W' }, new MacroEvent { T = seconds - 0.1, K = "ku", A = W, Vk = 'W' },
+                        new MacroEvent { T = seconds - 0.05, K = "kd", A = F, Vk = 'F' }, new MacroEvent { T = seconds, K = "ku", A = F, Vk = 'F' },
+                    ],
+                    Scenes = [new GameScene { T = 0, File = "0m0.png", Pointer = true }, new GameScene { T = seconds, File = "0m1.png", Pointer = true }],
+                });
+                return skill;
+            }
+            (RunResult Res, int Sent, TestUi Ui) Play(Skill skill, ScriptBrain brain, Action? meanwhile = null)
+            {
+                var o = Quietly(); o.Real = true; o.Messages = false; o.Brain = brain;
+                int sent = 0;
+                InputOut.Sink = _ => Interlocked.Increment(ref sent);
+                var ui = new TestUi();
+                try
+                {
+                    if (meanwhile != null) new Thread(() => meanwhile()) { IsBackground = true }.Start();
+                    return (Run(skill, ui, o), sent, ui);
+                }
+                finally { InputOut.Sink = null; }
+            }
+
+            // 1. the game is where the lesson began (the same picture): your hands are replayed at once. Then Claude
+            //    looks at how it ended, does what is missing (a key, a turn of the view), and says it is done.
+            using (var fx = new Fx("--game"))
+            {
+                var skill = Job(fx.Hwnd, Still(fx.Hwnd));
+                var words = new List<string>();
+                var brain = new ScriptBrain((ask, turn) =>
+                {
+                    lock (words) words.Add(string.Join(" | ", ask.Film.Select(f => f.Words)));
+                    return turn == 0
+                        ? new BrainMove { Action = "hold", Keys = ["F"], Seconds = 0.15, Then = [new BrainMove { Action = "look", X = 60, Y = 0 }] }
+                        : new BrainMove { Action = "step_done", Note = "F opens the chest" };
+                });
+                var (res, sent, ui) = Play(skill, brain);
+                Check(res.Ok, "the run: " + res.Text);
+                Eq(brain.Calls, 2, "looks at the game"); Check(brain.Seen.All(x => x.StartsWith("perform_check", StringComparison.Ordinal)), "what he was asked: " + string.Join(" | ", brain.Seen));
+                // the film: the lesson's pictures, and the same moments of his own replay (taken while he played)
+                Eq(words[0], "the lesson, as the owner began | the lesson, when the owner had finished | the replay just now, as it began | the replay just now, when it had finished", "what Claude was shown at the look after the replay");
+                Eq(words[1], "", "the film is shown once, not at every look");
+                // the replay (4), F held (2), the view in two pieces
+                Check(sent >= 8 && sent <= 12, $"{sent} inputs were sent");
+                Eq(res.Surprises, 1, "surprises (Claude had to act)");
+                Check(ui.Notes.Count == 1 && ui.Notes[0].StartsWith("0:ok:", StringComparison.Ordinal), "the step: " + string.Join(" | ", ui.Notes));
+                Check(GameNotes.Of(Wins.Describe(fx.Hwnd)!.ExeName).Contains("F opens the chest"), "the note was not kept");
+            }
+
+            // 2. the game is somewhere else when he comes to it: Claude looks first (and has his note from the last
+            //    time). The way is clear, so the replay; then the look at the end: it worked.
+            using (var fx = new Fx("--game"))
+            {
+                var other = new Frame(640, 400);
+                for (int y = 0; y < other.H; y++)
+                    for (int x = 0; x < other.W; x++)
+                    {
+                        byte v = (byte)((x / 80 + y / 80) % 2 == 0 ? 235 : 20);
+                        int at = (y * other.W + x) * 4;
+                        other.Px[at] = v; other.Px[at + 1] = v; other.Px[at + 2] = v; other.Px[at + 3] = 255;
+                    }
+                var skill = Job(fx.Hwnd, other);
+                bool noted = false;
+                var brain = new ScriptBrain((ask, turn) =>
+                {
+                    noted |= ask.Notes.Contains("F opens the chest");
+                    return new BrainMove { Action = ask.Situation == "perform_start" ? "resume" : "step_done" };
+                });
+                var (res, sent, ui) = Play(skill, brain);
+                Check(res.Ok, "the run: " + res.Text);
+                Eq(brain.Calls, 2, "looks at the game");
+                Check(brain.Seen[0].StartsWith("perform_start", StringComparison.Ordinal) && brain.Seen[1].StartsWith("perform_check", StringComparison.Ordinal), "what he was asked: " + string.Join(" | ", brain.Seen));
+                Check(sent >= 4 && sent <= 6, $"{sent} inputs were sent"); Eq(res.Surprises, 0, "surprises (nothing was wrong)");
+                Check(noted, "what he noted about this game the last time was not shown to Claude");
+                Check(ui.Notes[0].Contains("it worked"), "the step: " + ui.Notes[0]);
+            }
+
+            // 3. the game closes in the middle of the performance: the replay stops at once (not a key more), Claude is
+            //    told why, and the run ends with what happened, in words.
+            using (var fx = new Fx("--game"))
+            {
+                var skill = Job(fx.Hwnd, Still(fx.Hwnd), seconds: 3.0);
+                var brain = new ScriptBrain((ask, turn) => new BrainMove { Action = "fail", Why = "The game closed while I was playing" });
+                var sw = Stopwatch.StartNew();
+                nint hwnd = fx.Hwnd;
+                var (res, sent, ui) = Play(skill, brain, () => { Thread.Sleep(900); PostMessageW(hwnd, WM_CLOSE, 0, 0); });
+                Check(!res.Ok && res.Text.Contains("closed"), "the run: " + res.Text);
+                Check(brain.Calls == 1 && brain.Seen[0].StartsWith("perform_broke: the game's window closed", StringComparison.Ordinal), "what he was asked: " + string.Join(" | ", brain.Seen));
+                Check(sw.Elapsed.TotalSeconds < 2.8, $"he went on playing for {sw.Elapsed.TotalSeconds:0.0} s after the game had closed");
+                Say($"      the game closed 0.9 s in: he stopped after {sw.Elapsed.TotalSeconds:0.0} s, {sent} inputs sent");
+            }
+
+            // 5. a world (no pointer on the screen as you began): a picture is never trusted to say "the same place".
+            //    Claude looks first, every time, with the lesson's pictures; here it finds the very point, so: the replay.
+            using (var fx = new Fx("--game"))
+            {
+                var skill = Job(fx.Hwnd, Still(fx.Hwnd));
+                skill.Steps[0].Scenes[0].Pointer = false;
+                string shownAtStart = "";
+                var brain = new ScriptBrain((ask, turn) =>
+                {
+                    if (turn == 0) shownAtStart = string.Join(" | ", ask.Film.Select(f => f.Words));
+                    return new BrainMove { Action = ask.Situation == "perform_start" ? "resume" : "step_done" };
+                });
+                var (res, sent, ui) = Play(skill, brain);
+                Check(res.Ok, "the run: " + res.Text);
+                Check(brain.Calls == 2 && brain.Seen[0].StartsWith("perform_start", StringComparison.Ordinal), "in a world Claude was not asked before the replay: " + string.Join(" | ", brain.Seen));
+                Eq(shownAtStart, "the lesson, as the owner began | the lesson, when the owner had finished", "what Claude was shown before the replay");
+            }
+
+            // 4. no Claude: your hands are replayed as before (blind), and the run says so in its note
+            using (var fx = new Fx("--game"))
+            {
+                var skill = Job(fx.Hwnd, Still(fx.Hwnd));
+                var o = Quietly(); o.Real = true; o.Messages = false;
+                int sent = 0;
+                InputOut.Sink = _ => Interlocked.Increment(ref sent);
+                var ui = new TestUi();
+                RunResult res;
+                try { res = Run(skill, ui, o); }
+                finally { InputOut.Sink = null; }
+                Check(res.Ok && sent >= 4 && ui.Notes[0].Contains("inputs in"), $"without Claude: {res.Text}, {sent} inputs, {string.Join(" | ", ui.Notes)}");
+            }
+        });
+
         T("safety.hands", () =>
         {
             // When he needs the real keyboard himself, your hands must be off it. You are moving the mouse as he
@@ -1614,6 +1990,68 @@ public static unsafe class SelfTest
             Eq(Schedule.Next(new ScheduleSpec { Kind = "every", Minutes = 30, LastRun = new DateTime(2026, 11, 27, 5, 50, 0) }, now), new DateTime(2026, 11, 27, 6, 20, 0), "every 30 minutes");
             Eq(Schedule.Next(new ScheduleSpec { Kind = "off" }, now), null, "off");
             Eq(Schedule.Next(new ScheduleSpec { Kind = "daily", At = "nonsense" }, now), null, "a time that makes no sense");
+            // some days of the week (27 November 2026 is a Friday; Monday is the first bit)
+            Eq(Schedule.Day(now), 4, "Friday, counted from Monday");
+            Eq(Schedule.Next(new ScheduleSpec { Kind = "days", Days = 31, At = "07:30" }, now), new DateTime(2026, 11, 27, 7, 30, 0), "weekdays, later today");
+            Eq(Schedule.Next(new ScheduleSpec { Kind = "days", Days = 31, At = "05:00" }, now), new DateTime(2026, 11, 30, 5, 0, 0), "weekdays, already past on a Friday: Monday");
+            Eq(Schedule.Next(new ScheduleSpec { Kind = "days", Days = 96, At = "07:30" }, now), new DateTime(2026, 11, 28, 7, 30, 0), "weekends: tomorrow, Saturday");
+            Eq(Schedule.Next(new ScheduleSpec { Kind = "days", Days = 1 | 4, At = "07:30", LastRun = new DateTime(2026, 11, 25, 7, 30, 5) }, now), new DateTime(2026, 11, 30, 7, 30, 0), "Monday and Wednesday, done on Wednesday: Monday");
+            Eq(Schedule.Next(new ScheduleSpec { Kind = "days", Days = 0, At = "07:30" }, now), null, "no day at all");
+            Eq(Schedule.Check(new ScheduleSpec { Kind = "days", Days = 16, At = "05:30", LastRun = new DateTime(2026, 11, 20, 5, 30, 5) }, now), Schedule.State.Due, "Fridays at 05:30, half an hour ago");
+            Eq(Schedule.Check(new ScheduleSpec { Kind = "days", Days = 16, At = "01:00", LastRun = new DateTime(2026, 11, 20, 1, 0, 5) }, now), Schedule.State.Missed, "Fridays at 01:00, five hours ago");
+            Eq(Schedule.Words(new ScheduleSpec { Kind = "days", Days = 31, At = "07:30" }), "Weekdays at 07:30", "words");
+            Eq(Schedule.Words(new ScheduleSpec { Kind = "days", Days = 1 | 4 | 16, At = "07:30" }), "Mon, Wed, Fri at 07:30", "words");
+            Eq(Schedule.NextWords(new ScheduleSpec { Kind = "daily", At = "05:00" }, now), "tomorrow at 05:00", "next, in words");
+            Eq(Schedule.NextWords(new ScheduleSpec { Kind = "days", Days = 31, At = "05:00" }, now), "Monday at 05:00", "next, in words");
+            Eq(Schedule.NextWords(new ScheduleSpec { Kind = "off" }, now), "", "next, when it has no time");
+        });
+
+        T("auto.dashboard", () =>
+        {
+            // What the automation's dashboard changes. A step that is switched off is left out of the run, and is not
+            // counted as missing; the run is found again in the automation's history.
+            Skill skill;
+            using (var teach = new Fx()) skill = TeachJob(teach);
+            int n = skill.Steps.Count;
+            skill.Steps[1].Off = true;
+            using (var fx = new Fx())
+            {
+                var ui = new TestUi();
+                var res = Run(skill, ui, Quietly());
+                Check(res.Ok, "the run: " + res.Text);
+                Check(!fx.Has("format:MP4"), "the step that is switched off was done: " + fx.Dump);
+                Check(fx.Has("exported:MOV:1080p:holiday:"), "the rest of the job was not done: " + fx.Dump);
+                Eq(res.StepsDone, n - 1, "steps done"); Eq(res.Steps, n - 1, "steps the job has, with one switched off");
+                Check(ui.Notes.Contains("1:no:switched off"), "the step was not told as switched off: " + string.Join(" | ", ui.Notes));
+            }
+            var host = AutoHost.I;
+            var past = host.History(skill);
+            Check(past.Count == 1 && past[0].Ok, $"its history: {past.Count} runs" + (past.Count > 0 ? $", the last one {(past[0].Ok ? "done" : "not done")}: {past[0].Line}" : ""));
+            Check(past[0].Line.StartsWith($"{n - 1} steps", StringComparison.Ordinal), "the history's line: " + past[0].Line);
+            // every step off: there is nothing to do, and he says so
+            foreach (var st in skill.Steps) st.Off = true;
+            var none = Run(skill, new TestUi(), Quietly());
+            Check(!none.Ok && none.Text.Contains("switched off"), "with every step off: " + none.Text);
+            foreach (var st in skill.Steps) st.Off = false;
+
+            // your rules reach Claude, as yours
+            skill.Rules.Add("Skip the plant if it is already picked");
+            string asked = Brain.Describe(new BrainAsk { Situation = "lost", Detail = "I can't find “MP4” in Reel.", Skill = skill, StepIndex = 1 });
+            Check(asked.Contains("THE OWNER'S RULES") && asked.Contains("Skip the plant if it is already picked"), "the rules are not in what Claude reads: " + Learner.Short(asked, 300));
+            skill.Rules.Clear();
+            Check(!Brain.Describe(new BrainAsk { Situation = "lost", Detail = "x", Skill = skill, StepIndex = 1 }).Contains("OWNER'S RULES"), "with no rules, Claude is told of rules");
+
+            // a step added in words: done by thinking, at the end, and it can be told from a taught one
+            var added = host.AddGoal(skill, "close the export window");
+            Check(added is { Kind: StepKind.Goal, Added: true, Text: "close the export window" } && skill.Steps.Count == n + 1 && skill.Steps[^1] == added, "the step in words was not added");
+            Eq(added!.Goal, "Close the export window", "its name");
+            Check(host.AddGoal(skill, "   ") == null, "an empty step was added");
+            // when it runs: changed, and counted from now
+            host.Reschedule(skill, kind: "days", at: "07:30", days: 1 | 4);
+            Eq(Schedule.Words(skill.Schedule), "Mon, Wed at 07:30", "its time, in words");
+            host.Reschedule(skill, days: 0);
+            Eq(skill.Schedule.Days, 1 | 4, "a job cannot be left with no day");
+            Check(SkillStore.Get(skill.Id) is { } kept && kept.Schedule.Kind == "days" && kept.Steps.Count == n + 1 && kept.Steps[^1].Added, "what the dashboard changed was not kept");
         });
 
         // ---------------------------------------------------------------- the real Claude (asked for with --claude)
@@ -1648,6 +2086,29 @@ public static unsafe class SelfTest
                 Check(!fx.Has("buy") && !fx.Has("signup") && !fx.Has("click:delete"), "something risky was pressed: " + fx.Dump);
             });
 
+            T("claude.write", () =>
+            {
+                // he writes a text himself from what you ask for: a wish becomes the whole request, several wishes one text each, a plain value stays as it is
+                Check(Brain.Installed, "Claude Code is not installed");
+                var skill = new Skill { Name = "Create a logo image", Summary = "Asks ChatGPT for a logo and saves the picture" };
+                var step = new Step { Kind = StepKind.Type, Goal = "Describe the logo", Param = "Ask ChatGPT", Text = "Create a logo for a bakery called Sunrise, warm colours, flat shapes, no text" };
+                step.Window.Url = "https://chatgpt.com/";
+                var one = Brain.Write(skill, step, "a logo like pringles", CancellationToken.None);
+                Check(one != null, "nothing came back for one wish");
+                Say($"      one: “{one!.Say}” | {string.Join(" || ", one.Texts)}");
+                Eq(one.Texts.Count, 1, "texts for one thing asked for");
+                Check(one.Texts[0].Length > 60 && one.Texts[0].Contains("logo", StringComparison.OrdinalIgnoreCase) && one.Texts[0] != "a logo like pringles", "a wish was not written out as a whole request");
+                var three = Brain.Write(skill, step, "3 things: a logo like pringles, a retro logo for a barber, and an illustration of a fox reading", CancellationToken.None);
+                Check(three != null, "nothing came back for three wishes");
+                Say($"      three: “{three!.Say}” | {string.Join(" || ", three.Texts)}");
+                Eq(three.Texts.Count, 3, "texts for three things asked for");
+                var file = new Step { Kind = StepKind.Type, Goal = "Name the file", Param = "file name", Text = "holiday", Writes = true };
+                var kept = Brain.Write(new Skill { Name = "Export video", Summary = "Exports the video as MP4" }, file, "beach day 2", CancellationToken.None);
+                Check(kept != null, "nothing came back for a plain value");
+                Say($"      plain: “{kept!.Say}” | {string.Join(" || ", kept.Texts)}");
+                Check(kept.Texts.Count == 1 && kept.Texts[0] == "beach day 2", "a plain value was not typed as given: " + string.Join(" || ", kept.Texts));
+            });
+
             T("claude.learn", () =>
             {
                 Check(Brain.Installed, "Claude Code is not installed");
@@ -1659,6 +2120,95 @@ public static unsafe class SelfTest
                 Check(skill.Understood && skill.Name.Length > 0, "no name");
                 Check(skill.Steps.All(s => s.Goal.Length > 0), "a step has no goal");
                 Check(skill.Steps.All(s => s.Risk == RiskLevel.Safe), "an ordinary export was marked as needing approval: " + string.Join(", ", skill.Steps.Where(s => s.Risk != RiskLevel.Safe).Select(s => s.Goal)));
+            });
+
+            T("claude.case", () =>
+            {
+                // (dev) The pictures of a real run, put to the real Claude again, to see what it makes of them now:
+                // ISLAND_AUTO_CASE="<the lesson's folder>|<the screen before the performance>|<the screen after the replay>"
+                string? spec = Environment.GetEnvironmentVariable("ISLAND_AUTO_CASE");
+                if (string.IsNullOrEmpty(spec)) { Say("      (no case was given)"); return; }
+                var parts = spec.Split('|');
+                Check(parts.Length == 3, "the case needs a lesson folder and two pictures");
+                var skill = SkillStore.Load(parts[0]) ?? throw new InvalidOperationException("the lesson could not be read");
+                int at = skill.Steps.FindIndex(x => x.Kind == StepKind.Macro && x.Scenes.Count >= 2);
+                Check(at >= 0, "the lesson has no performance with pictures");
+                var step = skill.Steps[at];
+                var before = Frame.LoadPng(parts[1]) ?? throw new InvalidOperationException("the first picture could not be read");
+                var after = Frame.LoadPng(parts[2]) ?? throw new InvalidOperationException("the second picture could not be read");
+                var film = new List<(string, Frame)>();
+                var picked = Learner.Spread(Enumerable.Range(0, step.Scenes.Count).ToList(), 6);
+                foreach (int k in picked)
+                    film.Add(($"the lesson, {(k == 0 ? "as the owner began" : k == step.Scenes.Count - 1 ? "when the owner had finished" : $"{step.Scenes[k].T:0.#} s in")}", skill.Picture(step.Scenes[k].File)!));
+                var notes = (Environment.GetEnvironmentVariable("ISLAND_AUTO_CASE_NOTES") ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries).ToList();
+                string Told(BrainMove? m) => m == null ? "no answer" : $"{m.Action}{(m.Keys.Count > 0 ? " " + string.Join("+", m.Keys) : "")}{(m.Seconds > 0 ? $" {m.Seconds:0.#} s" : "")}{(m.X >= 0 ? $" at {m.X},{m.Y}" : "")}"
+                    + (m.Then.Count > 0 ? " then " + string.Join(", ", m.Then.Select(t => t.Action + (t.Keys.Count > 0 ? " " + string.Join("+", t.Keys) : ""))) : "")
+                    + $" | sees: {m.See} | why: {m.Why}" + (m.Note.Length > 0 ? $" | note: {m.Note}" : "");
+                using (var brain = new Brain())
+                {
+                    var move = brain.Next(new BrainAsk { Situation = "perform_start", Skill = skill, StepIndex = at, Picture = before.Fit(1280, out _), Film = film, Notes = notes }, CancellationToken.None);
+                    Say("      before the performance: " + Told(move));
+                    Check(move != null, "Claude did not answer");
+                }
+                using (var brain = new Brain())
+                {
+                    var both = film.ToList();
+                    both.Add(("the replay just now, as it began", before.Fit(640, out _)));
+                    both.Add(("the replay just now, when it had finished", after.Fit(640, out _)));
+                    var move = brain.Next(new BrainAsk { Situation = "perform_check", Skill = skill, StepIndex = at, Picture = after.Fit(1280, out _), Film = both, Notes = notes }, CancellationToken.None);
+                    Say("      after the replay: " + Told(move));
+                    Check(move != null, "Claude did not answer");
+                }
+            });
+
+            T("claude.game", () =>
+            {
+                // The real Claude, in a game. (1) It reads a performance from its pictures and keys: an aim, what the
+                // screen shows when it is reached, what the keys do. (2) A step in words in a game that does not react:
+                // it plays with what a game reads (a key, a click where the view is aimed), and when nothing it sends
+                // does anything, it says so and stops; it does not flail, and it looks for no way around. (What it
+                // sends is caught here: nothing reaches the keyboard or the mouse.)
+                Check(Brain.Installed, "Claude Code is not installed");
+                using var fx = new Fx("--game");
+                var w = Wins.Describe(fx.Hwnd)!;
+                int W = (int)MapVirtualKeyW('W', 0), E = (int)MapVirtualKeyW(InputOut.VK_RETURN, 0);
+                var lesson = new Skill { Id = SkillStore.NewId(), Name = "Play", Game = true };
+                lesson.Folder = Path.Combine(SkillStore.Root, lesson.Id);
+                Directory.CreateDirectory(lesson.ImgFolder);
+                var shown = Capture.WindowAsShown(fx.Hwnd)!.Fit(640, out _);
+                shown.SavePng(Path.Combine(lesson.ImgFolder, "0m0.png")); shown.SavePng(Path.Combine(lesson.ImgFolder, "0m1.png"));
+                lesson.Steps.Add(new Step
+                {
+                    Kind = StepKind.Macro, Hardware = true, Window = Recorder.Sig(w), Seconds = 1.4, Color = Skill.Colors[0],
+                    Macro =
+                    [
+                        new MacroEvent { T = 0, K = "kd", A = E, Vk = InputOut.VK_RETURN }, new MacroEvent { T = 0.1, K = "ku", A = E, Vk = InputOut.VK_RETURN },
+                        new MacroEvent { T = 0.4, K = "kd", A = W, Vk = 'W' }, new MacroEvent { T = 1.4, K = "ku", A = W, Vk = 'W' },
+                    ],
+                    Scenes = [new GameScene { T = 0, File = "0m0.png", Pointer = true }, new GameScene { T = 1.4, File = "0m1.png", Pointer = true }],
+                });
+                lesson.Steps[0].Goal = Learner.Describe(lesson.Steps[0]);
+                bool ok = Brain.Understand(lesson, CancellationToken.None, out string error);
+                Check(ok, "Claude did not understand the lesson: " + error);
+                Say($"      the performance: “{lesson.Steps[0].Goal}” | done when: {lesson.Steps[0].Done} | controls: {lesson.Controls}");
+                Check(lesson.Steps[0].Done.Length > 0, "Claude did not say what the screen shows when the performance has done its job");
+                Check(!lesson.Steps[0].Goal.StartsWith("Play ", StringComparison.Ordinal) || !lesson.Steps[0].Goal.Contains("key"), "the performance's aim is still its keys: " + lesson.Steps[0].Goal);
+
+                var skill = new Skill { Id = SkillStore.NewId(), Name = "Start the game", Game = true };
+                skill.Steps.Add(new Step { Kind = StepKind.Goal, Goal = "Start the game", Text = "start the game from its title screen", Window = Recorder.Sig(w), Hardware = true, Color = Skill.Colors[0] });
+                using var brain = new Brain();
+                var o = Quietly(1, brain); o.Real = true; o.Messages = false;
+                int sent = 0;
+                InputOut.Sink = _ => Interlocked.Increment(ref sent);
+                var ui = new TestUi();
+                RunResult res;
+                try { res = Run(skill, ui, o); }
+                finally { InputOut.Sink = null; }
+                Say($"      Claude was asked {brain.Calls} time(s), {sent} inputs were sent; said: {string.Join(" / ", ui.Said)}; the run ended: {res.Text}");
+                Check(sent >= 2, "Claude sent nothing to the game");
+                Check(brain.Calls <= 8, $"Claude went on for {brain.Calls} looks at a game that does not react");
+                Check(!res.Text.Contains("stopped answering"), "an answer of Claude's could not be read");
+                Check(res.Ok || res.Text.Length > 12, "the run ended without saying why");
             });
         }
 
@@ -1678,6 +2228,11 @@ public static unsafe class SelfTest
                 var (x, y) = w.Center("Export");
                 var at = Uia.At(x, y);
                 Check(at is { Name: "Export" }, $"what is under the pointer on the page: “{at?.Label}” ({at?.TypeName})");
+                // a button of the page is in the page; the browser's own address bar is not
+                Check(Uia.InPage(export) == true, $"a button of the page was not placed in the page ({Uia.InPage(export)})");
+                var bar = Uia.Find(w.Hwnd, new UiaNode { Type = Uia.TypeId("Edit"), Name = "Address and search bar" })?.Node;
+                Check(bar != null, "the browser's address bar was not found");
+                Check(Uia.InPage(bar!) == false, $"the browser's address bar was placed in the page ({Uia.InPage(bar!)})");
                 Check(w.Node("File name") is { CanSetValue: true, Password: false }, "the page's text box cannot be filled in");
                 Uia.Press(export);
                 Check(w.Wait("export"), "pressing Export through the browser did nothing: " + w.Log);

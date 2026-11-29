@@ -119,6 +119,12 @@ public sealed class Step
     public bool Whole { get; set; }
     /// <summary>The text is different each time ("the file name"): the run asks for it, or takes it from the run's inputs.</summary>
     public string Param { get; set; } = "";
+    /// <summary>
+    /// A text that is different each time is written by him from what you ask for ("a logo like Pringles" becomes
+    /// the whole request, said the right way), not typed as you gave it. Null: nobody chose: he writes it when what
+    /// the lesson typed there reads like a request or a message, and types a short value (a name, a number) as it is.
+    /// </summary>
+    public bool? Writes { get; set; }
     /// <summary>The name it had before "different each time" was switched off on the card (switched on again, it has it back).</summary>
     [JsonIgnore] public string ParamWas = "";
     /// <summary>Keys: a shortcut, modifiers first (["Ctrl", "S"]).</summary>
@@ -132,6 +138,12 @@ public sealed class Step
     /// <summary>Keys with nothing to aim at: a small picture of the screen they were pressed on, and whether it stood still.</summary>
     public string Screen { get; set; } = "";
     public bool ScreenStill { get; set; }
+    /// <summary>A performance in a game: pictures of the game while you played it (the first as you began, the last when you had finished).</summary>
+    public List<GameScene> Scenes { get; set; } = new();
+    /// <summary>A performance in a game: what the screen shows when what it was for has been achieved (Claude's sentence, from the pictures).</summary>
+    public string Done { get; set; } = "";
+    /// <summary>A performance in a game: the moments you used something (see <see cref="GameBeat"/>). With them he can go there by himself, wherever he starts.</summary>
+    public List<GameBeat> Beats { get; set; } = new();
 
     /// <summary>How long you waited before doing it (he is at least this patient).</summary>
     public double WaitBefore { get; set; }
@@ -146,18 +158,71 @@ public sealed class Step
     public bool Hardware { get; set; }
     /// <summary>Not being able to do it is fine (a notice that only sometimes shows).</summary>
     public bool Optional { get; set; }
+    /// <summary>Switched off in the automation's dashboard: a run leaves it out.</summary>
+    public bool Off { get; set; }
+    /// <summary>Added by hand in the dashboard, in words (it may be taken away again there).</summary>
+    public bool Added { get; set; }
     public string Color { get; set; } = "";
 
     [JsonIgnore] public bool IsClick => Kind is StepKind.Click or StepKind.DoubleClick or StepKind.RightClick or StepKind.MiddleClick;
     [JsonIgnore] public bool NeedsTarget => IsClick || Kind == StepKind.Drag;
 }
 
+/// <summary>The game at one moment of a performance: a small picture, and whether a pointer was on the screen (a menu) or not (the world).</summary>
+public sealed class GameScene
+{
+    public double T { get; set; }
+    public string File { get; set; } = "";
+    public bool Pointer { get; set; }
+}
+
+/// <summary>
+/// A moment of a performance in a game when you pressed a key that is not a walking key: you used something there
+/// (talked, took, opened, went on in a talk). The game as it was just before the press is kept, and Claude, reading
+/// the lesson, marks the prompt the game showed for it: that prompt showing again is how he knows he has arrived.
+/// </summary>
+/// <summary>What he wrote from what you asked for: one text for each thing asked (the job is done once for each).</summary>
+public sealed class WrittenText
+{
+    /// <summary>What you asked for, as you typed it.</summary>
+    public string From { get; set; } = "";
+    public List<string> Texts { get; set; } = new();
+    /// <summary>What he says he did, in a few words.</summary>
+    public string Say { get; set; } = "";
+}
+
+public sealed class GameBeat
+{
+    /// <summary>Seconds into the performance.</summary>
+    public double T { get; set; }
+    /// <summary>The key (1, 2, 4: a mouse button).</summary>
+    public int Vk { get; set; }
+    public double Held { get; set; }
+    /// <summary>The game a moment before the press (small).</summary>
+    public string File { get; set; } = "";
+    /// <summary>Where the game's prompt for it is in that picture (W 0: it showed none).</summary>
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int W { get; set; }
+    public int H { get; set; }
+    /// <summary>The prompt says which thing it is about ("Talk to Bull"), not only what to do ("Talk").</summary>
+    public bool Named { get; set; }
+    /// <summary>The thing it was for, in words it can be found by in another picture.</summary>
+    public string What { get; set; } = "";
+    /// <summary>The press needed no place (a jump on the way): left out.</summary>
+    public bool Idle { get; set; }
+    /// <summary>Claude has looked at it.</summary>
+    public bool Read { get; set; }
+}
+
 public sealed class ScheduleSpec
 {
-    /// <summary>"daily" (at <see cref="At"/>), "every" (<see cref="Minutes"/>), "off".</summary>
+    /// <summary>"daily" (at <see cref="At"/>), "days" (at <see cref="At"/>, on <see cref="Days"/>), "every" (<see cref="Minutes"/>), "off".</summary>
     public string Kind { get; set; } = "off";
     public string At { get; set; } = "09:00";
     public int Minutes { get; set; } = 60;
+    /// <summary>"days": which days of the week, one bit each, Monday first (1) to Sunday (64).</summary>
+    public int Days { get; set; } = 31;
     public DateTime LastRun { get; set; }
 }
 
@@ -188,6 +253,18 @@ public sealed class Skill
     /// time, and used when nobody is there to ask (a run by the clock).
     /// </summary>
     public Dictionary<string, string> Inputs { get; set; } = new();
+    /// <summary>
+    /// What he wrote the last time from what you asked for, by the text's name: typed again when you ask for the
+    /// same, and when nobody is there to ask (a run by the clock).
+    /// </summary>
+    public Dictionary<string, WrittenText> Written { get; set; } = new();
+    /// <summary>
+    /// What you told him about this job, a line each ("Skip what is already done"): Claude reads them whenever
+    /// something is not as it was shown. They can make him more careful, never less.
+    /// </summary>
+    public List<string> Rules { get; set; } = new();
+    /// <summary>A game: what the keys you used do in it, as far as the lesson showed ("W A S D walk, F uses what is in front").</summary>
+    public string Controls { get; set; } = "";
 
     [JsonIgnore] public string Folder = "";
     [JsonIgnore] public string ImgFolder => Path.Combine(Folder, "img");

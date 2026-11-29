@@ -21,6 +21,19 @@ public static partial class Scenes
     static Color4 Blend(Color4 a, uint b, float t) { var o = Rgba(b); return new(o.R + (a.R - o.R) * t, o.G + (a.G - o.G) * t, o.B + (a.B - o.B) * t, 1); }
 
     /// <summary>A round button with a square in it: stop.</summary>
+    /// <summary>"Leave this step, go on with the next": the same dark circle as stop, with a "next" mark (an arrowhead against a bar).</summary>
+    static void SkipButton(Canvas c, IslandModel m, float cx, float cy, float r, float a = 1)
+    {
+        if (a < 0.02f) return;
+        bool hover = a > 0.6f && m.Hit("sk:skipstep", cx - r - 4, cy - r - 4, r * 2 + 8, r * 2 + 8);
+        float k = hover ? 1.08f : 1;
+        c.Circle(cx, cy, r * k, Rgba(hover ? 0x2C2C31u : 0x1F1F23u, a));
+        float s = r * 0.36f * k;
+        var col = WhiteA((hover ? 1f : 0.86f) * a);
+        c.Polygon(col, new Vector2(cx - s * 1.05f, cy - s), new Vector2(cx + s * 0.45f, cy), new Vector2(cx - s * 1.05f, cy + s));
+        c.Round(cx + s * 0.62f, cy - s, s * 0.5f, s * 2, s * 0.2f, col);
+    }
+
     static void StopButton(Canvas c, IslandModel m, float cx, float cy, float r, float a = 1)
     {
         if (a < 0.02f) return;
@@ -58,8 +71,16 @@ public static partial class Scenes
             case SkillView.Teach: SkillTeach(c, m, host, x0, y0, w, h); break;
             case SkillView.Think: SkillCard(c, m, host, x0, y0, w, h, think: true); break;
             case SkillView.Recipe: SkillCard(c, m, host, x0, y0, w, h, think: false); break;
-            case SkillView.Run: if (ui.RunCard) SkillCard(c, m, host, x0, y0, w, h, think: false); else SkillRun(c, m, host, x0, y0, w, h); break;
-            case SkillView.Ask: if (ui.Out && ui.RunCard) SkillCard(c, m, host, x0, y0, w, h, think: false); else SkillAsk(c, m, host, x0, y0, w, h); break;
+            case SkillView.Run:
+                if (ui.RunCard) SkillCard(c, m, host, x0, y0, w, h, think: false);
+                else if (ui.RunStrip) SkillStrip(c, m, host, y0);
+                else SkillRun(c, m, host, x0, y0, w, h);
+                break;
+            case SkillView.Ask:
+                if (ui.Out && ui.RunCard) SkillCard(c, m, host, x0, y0, w, h, think: false);
+                else if (ui.Out && ui.RunStrip) SkillStrip(c, m, host, y0);
+                else SkillAsk(c, m, host, x0, y0, w, h);
+                break;
             case SkillView.Done: SkillDone(c, m, host, x0, y0, w, h); break;
             case SkillView.Due: SkillDue(c, m, host, x0, y0, w, h); break;
             case SkillView.Fill: SkillFill(c, m, x0, y0, w, h); break;
@@ -73,18 +94,34 @@ public static partial class Scenes
     static void SkillFill(Canvas c, IslandModel m, float x0, float y0, float w, float h)
     {
         var ui = m.Skills;
-        if (ui.Filling is not { } q) return;
-        var f = ui.Field;
         c.Circle(x0 + 58, y0 + 63, 32, Rgba(0x131316));
         float tx = x0 + 110, right = x0 + w - 24;
-        string name = q.Name.Length > 0 ? char.ToUpperInvariant(q.Name[0]) + q.Name[1..] : "Text";
-        string of = q.Of > 1 ? $"{q.At + 1} of {q.Of} · " : "";
         float cw = c.Measure("Cancel", 12, FontWeight.SemiBold) + 22;
-        Roll(c, m, "sk.fq", name, tx, y0 + 18, 16, White, FontWeight.Bold, 0, right - cw - 12 - tx);
-        c.Text(of + (q.Skill.Length > 0 ? "for “" + q.Skill + "”" : "What should I type this time?"), tx, y0 + 40, 12.5f, WhiteA(0.55f), FontWeight.Regular, 0, right - cw - 12 - tx);
         bool hc = m.Hit("sk:fill:cancel", right - cw, y0 + 16, cw, 26);
         c.Round(right - cw, y0 + 16, cw, 26, 13, WhiteA(hc ? 0.2f : 0.1f));
         c.Text("Cancel", right - cw / 2, y0 + 21, 12, WhiteA(hc ? 1 : 0.8f), FontWeight.SemiBold, 0.5f);
+        if (ui.WritingCard is { } wr)
+        {
+            // he is writing it (he himself is the three dots): what you asked for, greyed, in the box
+            Roll(c, m, "sk.fq", "Writing it…", tx, y0 + 18, 16, White, FontWeight.Bold, 0, right - cw - 12 - tx);
+            c.Text(wr.Skill.Length > 0 ? "for “" + wr.Skill + "”" : "A moment", tx, y0 + 40, 12.5f, WhiteA(0.55f), FontWeight.Regular, 0, right - cw - 12 - tx);
+            float wy = y0 + 68, ww = right - tx;
+            c.Round(tx, wy, ww, 40, 12, WhiteA(0.07f));
+            c.Text(wr.Asked, tx + 16, wy + 11, 14, WhiteA(0.5f), FontWeight.Medium, 0, ww - 30);
+            return;
+        }
+        if (ui.Filling is not { } q) return;
+        var f = ui.Field;
+        string name = q.Name.Length > 0 ? char.ToUpperInvariant(q.Name[0]) + q.Name[1..] : "Text";
+        string of = q.Of > 1 ? $"{q.At + 1} of {q.Of} · " : "";
+        // the switch: he writes it himself from what you ask for, or types it exactly as you give it
+        string how = q.Writes ? "I write it" : "As you type it";
+        float hw = c.Measure(how, 12, FontWeight.SemiBold) + 22, hx = right - cw - 8 - hw;
+        bool hh = m.Hit("sk:fill:write", hx, y0 + 16, hw, 26);
+        c.Round(hx, y0 + 16, hw, 26, 13, q.Writes ? Rgba(Blue, hh ? 0.42f : 0.3f) : WhiteA(hh ? 0.2f : 0.1f));
+        c.Text(how, hx + hw / 2, y0 + 21, 12, q.Writes ? Rgba(0xBFD6FF) : WhiteA(hh ? 1 : 0.8f), FontWeight.SemiBold, 0.5f);
+        Roll(c, m, "sk.fq", name, tx, y0 + 18, 16, White, FontWeight.Bold, 0, hx - 12 - tx);
+        c.Text(of + (q.Writes ? "Say what you want. I'll write it" : q.Skill.Length > 0 ? "for “" + q.Skill + "”" : "What should I type this time?"), tx, y0 + 40, 12.5f, WhiteA(0.55f), FontWeight.Regular, 0, hx - 12 - tx);
 
         // the box, and Go
         float by = y0 + 68, bh = 40, gw = 64, bw = right - gw - 8 - tx;
@@ -129,18 +166,10 @@ public static partial class Scenes
             if (far == front) continue;
             SkillMoons.Draw(c, mo, default, a);
         }
-        if (front && ui.Badge > 0.01f && ui.View == SkillView.Done)
-        {
-            float r = 11f * m.Face.Size.Value * m.Bloub.Squish.Value, br = 0.4f * r * ui.Badge;
-            float bx = m.Face.X - 0.873f * r, by = m.Face.Y + m.BloubLift - 0.598f * r;
-            c.Circle(bx, by, br + 0.05f * r * MathF.Min(1, ui.Badge), new Color4(0, 0, 0, a));
-            c.Circle(bx, by, br, Rgba(0x00FE12, a));
-            SkillMoons.Tick(c, bx, by, br, ui.BadgeTick, WhiteA(a));
-        }
     }
 
     /// <summary>There is something of his to draw around Bloub.</summary>
-    public static bool SkillMoonsAny(IslandModel m) => m.Mode == Mode.Skill && (m.Skills.Moons.All.Count > 0 || m.Skills.Badge > 0.01f);
+    public static bool SkillMoonsAny(IslandModel m) => m.Mode == Mode.Skill && m.Skills.Moons.All.Count > 0;
 
     // ---------------------------------------------------------------- the lesson: he watches; each thing you do becomes a moon around him
 
@@ -206,18 +235,17 @@ public static partial class Scenes
         }
         if (skill == null) return;
 
-        // Do it: it pops in when the goals have landed, and goes when he sets off (then: stop)
+        // (the three answers pop in when the goals have landed, and go when he sets off: then, up here, stop)
         float d = Math.Clamp(ui.DoBtn, 0, 1.1f);
-        float bcx = x0 + w - 24 - 42, bcy = y0 + 58;
-        if (d > 0.02f && !running)
+        float bcy = y0 + 58;
+        if (running)
         {
-            float k = 0.7f + 0.3f * d, a = MathF.Min(1, d);
-            bool hover = d > 0.6f && m.Hit("sk:do", bcx - 42, bcy - 18, 84, 36);
-            if (hover) k *= 1.03f;
-            c.Round(bcx - 42 * k, bcy - 18 * k, 84 * k, 36 * k, 18 * k, WhiteA(a * (hover ? 1f : 0.94f)));
-            c.Text("Do it", bcx, bcy - 8.5f, 13 * k, new Color4(0, 0, 0, a), FontWeight.Bold, 0.5f);
+            // (while he works: skip this step, at the right of stop. Not while he asks, where "Skip" is one of the answers, nor on his way home)
+            bool skip = host.Phase == AutoPhase.Running && host.Asking == null;
+            float ba = 1 - MathF.Min(1, d);
+            StopButton(c, m, x0 + w - 24 - 16 - (skip ? 40 : 0), bcy, 16, ba);
+            if (skip) SkipButton(c, m, x0 + w - 24 - 16, bcy, 16, ba);
         }
-        if (running) StopButton(c, m, x0 + w - 24 - 16, bcy, 16, 1 - MathF.Min(1, d));
 
         int rows = Math.Min(skill.Steps.Count, SkillsUi.MaxRows);
         bool more = skill.Steps.Count > rows;
@@ -274,9 +302,32 @@ public static partial class Scenes
             else if (host.Status == skill.Steps[at].Goal || host.Status.Length == 0) status = $"{at + 1} of {n} · {skill.Steps[at].Goal}";
             else { status = host.Status; warn = host.StatusWarn; }
         }
-        Roll(c, m, "sk.st", status, x0 + 30, last + 22, 12.5f, warn ? Rgba(0xFFB057) : WhiteA(0.6f), FontWeight.Medium, 0, w - 60);
-        float gap = n > 40 ? 0 : n > 16 ? 3 : 6, sw2 = (w - 60 - gap * (n - 1)) / Math.Max(1, n), sy = last + 50;
-        float sa = Math.Clamp(ui.Rw[0], 0, 1);
+        Roll(c, m, "sk.st", status, x0 + 30, last + 27, 12.5f, warn ? Rgba(0xFFB057) : WhiteA(0.6f), FontWeight.Medium, 0, w - 60);
+
+        // What he understood, and three things to say to it, side by side and the same size: Do it, Modify (its
+        // dashboard: when, rules, steps), No (not now; it is kept). They land one after the other.
+        float answers = running ? 0 : MathF.Min(1, d);
+        if (d > 0.02f && !running)
+        {
+            (string Id, string Label)[] three = [("sk:do", "Do it"), ("sk:modify", "Modify"), ("sk:no", "No")];
+            const float g3 = 8, bh = 36;
+            float bw = (w - 60 - g3 * 2) / 3, by = last + 24;
+            for (int i = 0; i < 3; i++)
+            {
+                float t = Math.Clamp((d - i * 0.13f) / 0.74f, 0, 1);
+                if (t < 0.02f) continue;
+                float k = 0.72f + 0.28f * FilmEase.Back(t), a = MathF.Min(1, t * 1.6f);
+                float bx = x0 + 30 + i * (bw + g3), cx = bx + bw / 2, cy = by + bh / 2;
+                bool hover = t > 0.6f && m.Hit(three[i].Id, bx, by, bw, bh);
+                if (hover) k *= 1.025f;
+                bool first = i == 0;
+                c.Round(cx - bw / 2 * k, cy - bh / 2 * k, bw * k, bh * k, bh / 2 * k, first ? WhiteA(a * (hover ? 1f : 0.94f)) : Rgba(hover ? 0x2E2E34u : 0x1F1F23u, a));
+                c.Text(three[i].Label, cx, cy - 8.5f, 13 * k, first ? new Color4(0, 0, 0, a) : WhiteA(a * (hover ? 1 : 0.9f)), first ? FontWeight.Bold : FontWeight.SemiBold, 0.5f);
+            }
+        }
+        float gap = n > 40 ? 0 : n > 16 ? 3 : 6, sw2 = (w - 60 - gap * (n - 1)) / Math.Max(1, n), sy = last + 58;
+        // (the job's bar is under the answers: it shows when he sets off)
+        float sa = Math.Clamp(ui.Rw[0], 0, 1) * (1 - answers);
         for (int k = 0; k < n; k++)
         {
             float sx = x0 + 30 + k * (sw2 + gap);
@@ -284,6 +335,59 @@ public static partial class Scenes
             float f = k < ui.Seg.Length ? Math.Clamp(ui.Seg[k], 0, 1) : 0;
             if (f > 0.01f) c.Round(sx, sy, MathF.Max(4, sw2 * f), 4, 2, Hex(skill.Steps[k].Color, sa));
         }
+    }
+
+    // ---------------------------------------------------------------- the run pill: where he is, in the island and no bigger
+
+    /// <summary>
+    /// A run stays the island: one line that says what he is doing now (the step's goal; what he is waiting for or
+    /// thinking over; that he needs you), which step of how many, and under it the job as a bar with a piece for each
+    /// step. A piece fills in its step's colour when its circle comes home with a tick; the one he is on stands a
+    /// little taller and breathes. Stop and skip at the right.
+    /// </summary>
+    static void SkillStrip(Canvas c, IslandModel m, AutoHost host, float y0)
+    {
+        var ui = m.Skills;
+        if (host.Skill is not { } skill) return;
+        // (laid out on the pill's own size, not the shape of the moment, so nothing slides while the card folds into it)
+        float l = IslandModel.CX - SkillsUi.StripW / 2, r = l + SkillsUi.StripW, cy = y0 + SkillsUi.StripH / 2;
+        // the seat he lives in (it shows while he is out)
+        c.Circle(l + SkillsUi.StripSeat, cy, 19, Rgba(0x131316));
+        int n = skill.Steps.Count, at = Math.Clamp(host.StepIndex, 0, Math.Max(0, n - 1));
+        bool back = host.Phase == AutoPhase.Done, live = host.Phase == AutoPhase.Running, begun = host.StepIndex >= 0;
+        string text; bool warn = false, quiet = false;
+        if (back) text = host.Result?.Ok == false ? "Coming back…" : n == 1 ? "Done" : $"All {n} done";
+        else if (host.Asking is { } card) { text = "I need your answer" + (card.Area.Length > 0 ? " · " + card.Area : ""); warn = true; }
+        else if (host.Paused) { text = "You took over. I'll go on when you stop"; quiet = true; }
+        else if (!begun) text = skill.Name.Length > 0 ? skill.Name : "Starting";
+        else if (host.Status.Length == 0 || host.Status == skill.Steps[at].Goal) text = skill.Steps[at].Goal;
+        else { text = host.Status; warn = host.StatusWarn; }
+
+        float tx = l + SkillsUi.BarL, bw = SkillsUi.StripW - SkillsUi.BarL - SkillsUi.BarR;
+        string count = back && host.Result?.Ok != false ? $"{n} / {n}" : begun ? $"{at + 1} / {n}" : "";
+        // (he does the job once for each thing you asked for: which time round this is)
+        if (count.Length > 0 && host.Rounds != 1) count = (host.Rounds > 1 ? $"{host.Round + 1} of {host.Rounds}" : $"round {host.Round + 1}") + " · " + count;
+        float cw = c.Measure(count.Length > 0 ? count : $"{n} / {n}", 12.5f, FontWeight.SemiBold);
+        Roll(c, m, "sk.rt", text, tx, y0 + 11, 14, warn ? Rgba(0xFFB057) : quiet ? Secondary : White, FontWeight.SemiBold, 0, bw - cw - 14);
+        Roll(c, m, "sk.rn", count, tx + bw, y0 + 12.5f, 12.5f, Secondary, FontWeight.SemiBold, 1f);
+
+        // the job, a piece for each step
+        var (gap, pw) = SkillsUi.Pieces(n);
+        float by = y0 + SkillsUi.BarY, rise = FilmEase.O3(Math.Clamp((float)(m.Clock - ui.StepAt) / 0.3f, 0, 1));
+        for (int k = 0; k < n; k++)
+        {
+            float px = tx + k * (pw + gap), f = k < ui.Seg.Length ? Math.Clamp(ui.Seg[k], 0, 1) : 0;
+            bool on = live && begun && k == at && f < 0.99f;
+            float hh = on ? 5 + 2 * rise : 5, rr = MathF.Min(hh, pw) / 2;
+            c.Round(px, by - hh / 2, pw, hh, rr, Rgba(0x26262B));
+            // (the one he is on: its colour, breathing; still while he waits for you)
+            if (on) c.Round(px, by - hh / 2, pw, hh, rr, Hex(skill.Steps[k].Color, (host.Paused || host.Asking != null ? 0.5f : 0.5f + 0.4f * (0.5f + 0.5f * MathF.Sin((float)(m.Clock - ui.StepAt) * 4.2f))) * rise));
+            if (f > 0.01f) c.Round(px, by - 2.5f, MathF.Max(MathF.Min(5, pw), pw * f), 5, MathF.Min(5, pw) / 2, Hex(skill.Steps[k].Color));
+        }
+
+        bool skip = live && host.Asking == null;
+        if (!back) StopButton(c, m, r - 30 - (skip ? 38 : 0), cy, 15);
+        if (skip) SkipButton(c, m, r - 30, cy, 15);
     }
 
     // ---------------------------------------------------------------- the run in a game: a small pill, nothing of his over it
@@ -297,9 +401,12 @@ public static partial class Scenes
         bool waiting = host.Paused, back = host.Phase == AutoPhase.Done;
         if (m.Skills.Out) c.Circle(x0 + 27, y0 + h / 2, 6.5f + (waiting ? 0 : 1.2f * (float)Math.Sin(m.Clock * 5)), waiting ? WhiteA(0.4f) : Hex(color));
         string text = back ? "Coming back…" : waiting ? "You took over. I'll go on when you stop" : host.Status.Length > 0 ? host.Status : skill?.Name ?? "";
-        c.Text(text, tx, y0 + h / 2 - 10, 14, waiting ? Secondary : White, FontWeight.SemiBold, 0, w - (tx - x0) - 112);
-        if (n > 0 && !back) c.Text($"{i + 1}/{n}", x0 + w - 62, y0 + h / 2 - 9, 12.5f, Secondary, FontWeight.SemiBold, 1f);
-        if (!back) StopButton(c, m, x0 + w - 32, y0 + h / 2, 15);
+        bool skip = !back && host.Phase == AutoPhase.Running && host.Asking == null;
+        float shift = skip ? 38 : 0;
+        c.Text(text, tx, y0 + h / 2 - 10, 14, waiting ? Secondary : White, FontWeight.SemiBold, 0, w - (tx - x0) - 112 - shift);
+        if (n > 0 && !back) c.Text($"{i + 1}/{n}", x0 + w - 62 - shift, y0 + h / 2 - 9, 12.5f, Secondary, FontWeight.SemiBold, 1f);
+        if (!back) StopButton(c, m, x0 + w - 32 - shift, y0 + h / 2, 15);
+        if (skip) SkipButton(c, m, x0 + w - 32, y0 + h / 2, 15);
     }
 
     // ---------------------------------------------------------------- his question: something that matters needs you
@@ -390,75 +497,8 @@ public static partial class Scenes
             float bw = c.Measure("Not now", 12.5f, FontWeight.SemiBold) + 28;
             PillButton(c, m, "sk:due:later", "Not now", x0 + w - 24 - bw, y0 + h / 2 - 17, bw, 34, null);
             c.Text($"{name} starts in {left} s", tx, y0 + 22, 15.5f, White, FontWeight.SemiBold, 0, w - 104 - bw - 40);
-            c.Text("Every day · Ctrl+Alt+End stops me at any time", tx, y0 + 47, 12.5f, Secondary, maxWidth: w - 104 - bw - 40);
+            string every = Schedule.Words(due.Skill.Schedule) is { Length: > 0 } sw ? sw : "Every day";
+            c.Text(every + " · Ctrl+Alt+End stops me at any time", tx, y0 + 47, 12.5f, Secondary, maxWidth: w - 104 - bw - 40);
         }
-    }
-
-    // ---------------------------------------------------------------- the Skills tab: what he has learned
-
-    static void SkillsPanel(Canvas c, IslandModel m, float x, float y, float w, float h)
-    {
-        var host = SkillsUi.Host;
-        var all = host.All;
-        bool teaching = host.Phase == AutoPhase.Teaching;
-        string label = teaching ? "Stop watching" : "Show me once";
-        float bw = c.Measure(label, 13.5f, FontWeight.SemiBold) + 40;
-        {
-            bool hover = m.Hit("sk:teach", x, y + 2, bw, 40);
-            c.Round(x, y + 2, bw, 40, 20, Rgba(teaching ? Red : Blue, hover ? 1f : 0.9f));
-            c.Text(label, x + bw / 2, y + 12, 13.5f, White, FontWeight.SemiBold, 0.5f);
-        }
-        c.Text("Then do the job one time. I watch, and I can do it again.", x + bw + 16, y + 6, 13, WhiteA(0.82f), maxWidth: w - bw - 16);
-        c.Text("Ctrl+Alt+T starts and ends a lesson · Ctrl+Alt+End stops me at any time", x + bw + 16, y + 25, 11.5f, Tertiary, maxWidth: w - bw - 16);
-
-        float ry = y + 58;
-        if (all.Count == 0)
-        {
-            c.Text("Nothing learned yet", x + w / 2, y + h / 2 - 6, 15, Secondary, FontWeight.SemiBold, 0.5f);
-            c.Text("Clicks, typing, shortcuts and game keys: show me, and I repeat it. I ask before anything that matters.", x + w / 2, y + h / 2 + 18, 12.5f, Tertiary, FontWeight.Regular, 0.5f, w - 20);
-            return;
-        }
-        int rows = Math.Min(all.Count, (int)((y + h - ry) / 46));
-        for (int i = 0; i < rows; i++)
-        {
-            var s = all[i];
-            float top = ry + i * 46;
-            bool hover = m.Hit("sk:open:" + s.Id, x, top, w, 42);
-            c.Round(x, top, w, 42, 14, WhiteA(hover ? 0.1f : 0.055f));
-            // its steps, as their dots
-            int dots = Math.Min(s.Steps.Count, 5);
-            for (int k = 0; k < dots; k++) c.Circle(x + 18 + k * 9, top + 21, 4.2f, Hex(s.Steps[k].Color));
-            float tx = x + 18 + 5 * 9 + 8;
-            string meta = $"{s.Steps.Count} step{(s.Steps.Count == 1 ? "" : "s")}"
-                          + (Schedule.Words(s.Schedule) is { Length: > 0 } sw ? " · " + sw.ToLowerInvariant() : "")
-                          + (s.LastResult.Length > 0 ? " · last time: " + s.LastResult : "");
-            float right = x + w - 14;
-            if (hover)
-            {
-                // (only when you are on the row: nothing to press by accident)
-                if (m.Skills.Forgetting.Id == s.Id)
-                {
-                    // (the first click asked: this one forgets it)
-                    float fw = c.Measure("Forget it?", 12.5f, FontWeight.SemiBold) + 26;
-                    PillButton(c, m, "sk:del:" + s.Id, "Forget it?", right - fw, top + 6, fw, 30, Red);
-                    right -= fw + 8;
-                }
-                else
-                {
-                    bool hx = m.Hit("sk:del:" + s.Id, right - 30, top + 6, 30, 30);
-                    c.Circle(right - 15, top + 21, 13, WhiteA(hx ? 0.2f : 0.1f));
-                    c.Line(right - 19.5f, top + 16.5f, right - 10.5f, top + 25.5f, 1.8f, hx ? Rgba(Red) : WhiteA(0.75f));
-                    c.Line(right - 10.5f, top + 16.5f, right - 19.5f, top + 25.5f, 1.8f, hx ? Rgba(Red) : WhiteA(0.75f));
-                    right -= 38;
-                }
-                float rw = c.Measure("Do it", 12.5f, FontWeight.SemiBold) + 28;
-                PillButton(c, m, "sk:run:" + s.Id, "Do it", right - rw, top + 6, rw, 30, Blue);
-                right -= rw + 10;
-            }
-            float nw = MathF.Min(c.Measure(s.Name, 14, FontWeight.SemiBold), (right - tx) * 0.5f);
-            c.Text(s.Name, tx, top + 11, 14, White, FontWeight.SemiBold, 0, (right - tx) * 0.5f);
-            c.Text(meta, tx + nw + 12, top + 12.5f, 12, Tertiary, maxWidth: right - tx - nw - 12);
-        }
-        if (all.Count > rows) c.Text($"and {all.Count - rows} more", x + 6, ry + rows * 46 + 2, 12, Tertiary);
     }
 }

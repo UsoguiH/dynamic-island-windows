@@ -24,6 +24,14 @@ public sealed class SkillsUi
 {
     public static AutoHost Host => AutoHost.I;
 
+    /// <summary>The Automations tab past its list: one automation's dashboard.</summary>
+    public readonly Automations Au = new();
+    /// <summary>
+    /// Done, after a job in a game: he never left the island, so the film's Finished plays here, in his seat (the
+    /// green light on his shoulder), as it does when a session of yours is done. No flip, no spin.
+    /// </summary>
+    public bool FilmDone { get; private set; }
+
     public SkillView View { get; private set; }
     /// <summary>When the view last changed (the island's clock).</summary>
     public double ViewAt;
@@ -44,11 +52,41 @@ public sealed class SkillsUi
     public readonly TextField Field = new("");
     Skill? _fill;
     List<(string Name, string Last)> _wants = [];
-    int _fillAt;
-    bool _fillFocus;
+    int _fillAt, _round;
+    bool _fillFocus, _writing;
     /// <summary>What he is asking for now: its name, what was used last time, which one of how many, and for which skill.</summary>
-    public (string Name, string Last, int At, int Of, string Skill)? Filling =>
-        _fill != null && _fillAt < _wants.Count ? (_wants[_fillAt].Name, _wants[_fillAt].Last, _fillAt, _wants.Count, _fill.Name) : null;
+    public (string Name, string Last, int At, int Of, string Skill, bool Writes)? Filling =>
+        _fill != null && _fillAt < _wants.Count ? (_wants[_fillAt].Name, _wants[_fillAt].Last, _fillAt, _wants.Count, _fill.Name, WritesIt(_fill, _wants[_fillAt].Name)) : null;
+
+    /// <summary>
+    /// You have said what you want, and he is writing it the right way before he sets off (Claude is asked: a few
+    /// seconds): what you asked for, and for which skill.
+    /// </summary>
+    public (string Asked, string Skill)? WritingCard =>
+        _writing && _fill != null ? (AutoHost.ToWrite(_fill) is { Count: > 0 } todo ? todo[0].Asked : "", _fill.Name) : null;
+
+    readonly Spring _listen = new(0, new SpringSpec(0.6f, 1f), 0.002f);
+
+    /// <summary>
+    /// On the question's card he listens: his head a little to one side, toward what you type, and held there (the
+    /// Grok Bot film tilts its ball's head and holds it; nothing of his bobs or nods). Writing it he is three dots:
+    /// upright again.
+    /// </summary>
+    public Matrix3x2 BloubXf(IslandModel m, Vector2 face, float r)
+    {
+        float k = _listen.Value;
+        if (k < 0.004f) return Matrix3x2.Identity;
+        return Matrix3x2.CreateRotation(8 * k * MathF.PI / 180, face);
+    }
+
+    /// <summary>What he looks at instead of your pointer on the question's card: the words, as you type them.</summary>
+    public Vector2? FillGaze(IslandModel m, Vector2 center) =>
+        m.Mode == Mode.Skill && View == SkillView.Fill && _fill != null && !_writing && m.Focused == Field && Field.Text.Length > 0 && m.Clock - Field.ChangedAt < 1.2
+            ? center + new Vector2(70 + MathF.Min(Field.Text.Length * 7.6f, 300), 26) : null;
+
+    /// <summary>He writes the text of this name himself from what you ask for (else it is typed as you give it).</summary>
+    static bool WritesIt(Skill skill, string name) =>
+        skill.Steps.Any(st => string.Equals(st.Param, name, StringComparison.OrdinalIgnoreCase) && AutoHost.Writes(st));
 
     /// <summary>
     /// The lesson's card is open (its first seconds, when he has just seen something, and while the mouse is on it).
@@ -88,7 +126,7 @@ public sealed class SkillsUi
     public float HlK;
     public Color4 HlC = Canvas.Rgba(0x3B82F6);
     /// <summary>Do it, the two chips of Done, the green circle on his shoulder and its tick: each 0 to 1.</summary>
-    public float DoBtn = 1, Chip1 = 1, Chip2 = 1, Badge, BadgeTick;
+    public float DoBtn = 1, Chip1 = 1, Chip2 = 1;
     /// <summary>From when the card says the skill's name (until then: that he is working it out).</summary>
     public double NameAt;
     /// <summary>Where you clicked, in the island's coordinates; null: there is no stage to fly across (set by the host).</summary>
@@ -105,8 +143,58 @@ public sealed class SkillsUi
 
     static int Rows(Skill? s) => Math.Min(s?.Steps.Count ?? 0, MaxRows);
 
-    /// <summary>The run is shown on the card of goals (not in a game: there he is a small pill, nothing of his over it).</summary>
-    public bool RunCard => Host.Skill is { Game: false, Steps.Count: > 0 };
+    /// <summary>The run on the whole card of goals, as it was before the run pill (ISLAND_RUN_CARD=1 brings it back, to compare).</summary>
+    static readonly bool WideRun = Environment.GetEnvironmentVariable("ISLAND_RUN_CARD") == "1";
+    public bool RunCard => WideRun && Host.Skill is { Game: false, Steps.Count: > 0 };
+
+    // ---- the run pill: a run stays the island, small, and says where he is: the step he is on in words, which one of
+    // how many, and the job as a bar with a piece for each step (in a game the pill is smaller still: nothing of his over it)
+    /// <summary>The run is shown as the run pill.</summary>
+    public bool RunStrip => !WideRun && Host.Skill is { Game: false, Steps.Count: > 0 };
+    /// <summary>The pill's size; where its bar starts and ends (from its left and right edges) and its line (from the top); his seat (from the left).</summary>
+    public const float StripW = 468, StripH = 60, BarL = 64, BarR = 100, BarY = 42, StripSeat = 32;
+    /// <summary>When he took up the step he is on (the island's clock).</summary>
+    public double StepAt;
+    /// <summary>A run or its way home is on, in the pill: the steps' circles live in the bar's pieces, not on the card's lines.</summary>
+    bool StripNow => RunStrip && Host.Phase is AutoPhase.Running or AutoPhase.Done;
+
+    /// <summary>The bar's pieces for a job of <paramref name="n"/> steps: the gap between two, and how wide each is.</summary>
+    public static (float Gap, float W) Pieces(int n)
+    {
+        n = Math.Max(1, n);
+        float gap = n > 40 ? 0 : n > 16 ? 3 : 5;
+        return (gap, (StripW - BarL - BarR - gap * (n - 1)) / n);
+    }
+
+    /// <summary>The middle of a step's piece of the bar (the island's coordinates).</summary>
+    Vector2 Piece(int k)
+    {
+        int n = Host.Skill?.Steps.Count ?? 1;
+        var (gap, w) = Pieces(n);
+        return new(IslandModel.CX - StripW / 2 + BarL + Math.Clamp(k, 0, n - 1) * (w + gap) + w / 2, _top + BarY);
+    }
+
+    /// <summary>How big a step's circle is at home: a bullet on the card, a bead on the bar.</summary>
+    public float BulletR => StripNow ? 3.5f : 8.5f;
+
+    /// <summary>The circle of a step, for his stage to take out to him: its bullet on the card, or (the run pill) a bead that rises out of its piece of the bar.</summary>
+    public SkillMoons.Moon? TakeBullet(int k)
+    {
+        if (!StripNow) return BulletOf(k);
+        if (Host.Skill is not { } s || k < 0 || k >= s.Steps.Count) return null;
+        var mo = Moons.Add(Hex(s.Steps[k].Color), Piece(k));
+        mo.R = mo.RTo = BulletR;
+        return mo;
+    }
+
+    /// <summary>His stage brought a step's circle home: on the card it stays as the line's bullet, in the pill it sinks into its piece of the bar, which fills.</summary>
+    public void BulletHome(SkillMoons.Moon mo, int k, bool ok)
+    {
+        mo.Away = false; mo.Home = () => Bullet(k);
+        StepHome(k, ok);
+        if (StripNow) Moons.Tw.Go(v => mo.K = v, 1, 0, 0.2f, FilmEase.I2, 0.06f, () => mo.Dead = true);
+        else if (ok) Moons.Pop(mo, 0.3f);
+    }
 
     (float W, float H, float R) Card
     {
@@ -114,7 +202,7 @@ public sealed class SkillsUi
         {
             int n = Math.Max(1, Rows(Host.Skill));
             bool more = (Host.Skill?.Steps.Count ?? 0) > MaxRows;
-            return (CardW, RowC0 + (n - 1) * RowH + 70 + (more ? 22 : 0), 42);
+            return (CardW, RowC0 + (n - 1) * RowH + 84 + (more ? 22 : 0), 42);
         }
     }
 
@@ -124,9 +212,9 @@ public sealed class SkillsUi
         SkillView.Teach => TeachBig ? (480, 88, 44) : (236, 36, 18),
         SkillView.Think => (500, 116, 42),
         SkillView.Recipe => Card,
-        SkillView.Run => RunCard ? Card : (440, 52, 26),
+        SkillView.Run => RunCard ? Card : RunStrip ? (StripW, StripH, StripH / 2) : (440, 52, 26),
         // (he asks in his own bubble, out there: the card only says that he is waiting for you)
-        SkillView.Ask => Out ? RunCard ? Card : (360, 52, 26) : (560, 22 + AskTextH + 16 + 34 + 20, 38),
+        SkillView.Ask => Out ? RunCard ? Card : RunStrip ? (StripW, StripH, StripH / 2) : (360, 52, 26) : (560, 22 + AskTextH + 16 + 34 + 20, 38),
         SkillView.Done => (570, 96, 48),
         SkillView.Due => (620, 88, 44),
         SkillView.Fill => (540, 126, 42),
@@ -141,8 +229,8 @@ public sealed class SkillsUi
     {
         SkillView.Teach => TeachBig ? (66, 44, 29 / 11f) : (21, 18, 1f),
         SkillView.Think or SkillView.Recipe => (58, 58, 32 / 11f),
-        SkillView.Run => RunCard ? (58, 58, 32 / 11f) : Out ? null : (30, 26, 14 / 11f),
-        SkillView.Ask => Out ? RunCard ? (58, 58, 32 / 11f) : null : (46, 42, 24 / 11f),
+        SkillView.Run => RunCard ? (58, 58, 32 / 11f) : RunStrip ? (StripSeat, StripH / 2, 19 / 11f) : Out ? null : (30, 26, 14 / 11f),
+        SkillView.Ask => Out ? RunCard ? (58, 58, 32 / 11f) : RunStrip ? (StripSeat, StripH / 2, 19 / 11f) : null : (46, 42, 24 / 11f),
         SkillView.Done => (70, 48, 30 / 11f),
         SkillView.Due => (60, 44, 26 / 11f),
         SkillView.Fill => (58, 63, 30 / 11f),
@@ -156,7 +244,7 @@ public sealed class SkillsUi
     public StageWish TakeStageWish() { var w = _wish; _wish = StageWish.None; return w; }
 
     /// <summary>Where a goal's bullet sits (the island's coordinates). Steps past the last line share the "and more" line.</summary>
-    public Vector2 Bullet(int k) => new(IslandModel.CX - CardW / 2 + 42, _top + RowC0 + Math.Min(k, MaxRows) * RowH);
+    public Vector2 Bullet(int k) => StripNow ? Piece(k) : new(IslandModel.CX - CardW / 2 + 42, _top + RowC0 + Math.Min(k, MaxRows) * RowH);
 
     /// <summary>The bullet of a step, if it has one.</summary>
     public SkillMoons.Moon? BulletOf(int k) => k >= 0 && k < _bullets.Length ? _bullets[k] : null;
@@ -168,6 +256,8 @@ public sealed class SkillsUi
     public void StepHome(int k, bool ok)
     {
         if (k < 0 || k >= _home.Length || _home[k]) return;
+        // (a circle of the round before, home late: this round has not done that step yet)
+        if (Host.Phase == AutoPhase.Running && Host.Round > 0 && k < Host.StepState.Length && Host.StepState[k] < 2) return;
         _home[k] = true;
         if (ok) Moons.Tw.Go(v => Seg[k] = v, Seg[k], 1, 0.45f);
     }
@@ -190,7 +280,7 @@ public sealed class SkillsUi
     /// (one question at a time; Enter with nothing typed keeps what was used the last time). A run by the clock never
     /// asks: nobody is there, it uses the last answers.
     /// </summary>
-    void StartRun(IslandModel m, Skill? skill, bool show = false)
+    internal void StartRun(IslandModel m, Skill? skill, bool show = false)
     {
         var h = Host;
         skill ??= h.Skill;
@@ -202,7 +292,7 @@ public sealed class SkillsUi
         Field.Clear(); Field.Placeholder = wants[0].Last;
         _fillFocus = true;
         // (the card of goals goes: its circles would hang in the air over this smaller one)
-        Moons.Clear(); _bullets = []; _taught.Clear(); Badge = BadgeTick = 0; HlK = 0;
+        Moons.Clear(); _bullets = []; _taught.Clear(); HlK = 0;
         Show(m, SkillView.Fill);
     }
 
@@ -220,15 +310,28 @@ public sealed class SkillsUi
             ViewAt = m.Clock;
             return;
         }
-        _fill = null;
         if (m.Focused == Field) m.FocusField(null);
+        // what is his to write, he writes first (the card stays up and says so); then he sets off
+        if (Host.Write(skill)) { _writing = true; ViewAt = m.Clock; return; }
+        _fill = null;
         if (AutoHost.Pretend) Host.Demo("run"); else Host.Run(skill);
+    }
+
+    /// <summary>The switch on the question's card: he writes this text himself from what you ask for, or types it exactly as you give it.</summary>
+    void ToggleWrites()
+    {
+        if (_fill is not { } skill || _fillAt >= _wants.Count || _writing) return;
+        string name = _wants[_fillAt].Name;
+        bool to = !WritesIt(skill, name);
+        foreach (var st in skill.Steps) if (string.Equals(st.Param, name, StringComparison.OrdinalIgnoreCase)) st.Writes = to;
+        Host.Keep(skill);
     }
 
     /// <summary>Esc, or "Cancel": no run. The skill stays as it was.</summary>
     public void FillCancel(IslandModel m)
     {
         if (_fill == null) return;
+        if (_writing) { _writing = false; Host.StopWriting(); }
         _fill = null;
         if (m.Focused == Field) m.FocusField(null);
         Host.Close();
@@ -239,11 +342,20 @@ public sealed class SkillsUi
     {
         View = SkillView.None;
         // (a question that was up goes with the card: nothing is left holding the keyboard)
+        if (_writing) { _writing = false; Host.StopWriting(); }
         _fill = null;
         if (m.Focused == Field) m.FocusField(null);
         Moons.Clear(); _bullets = []; _taught.Clear();
-        Badge = BadgeTick = 0;
+        EndFilmDone(m);
         if (m.Mode == Mode.Skill) m.SetMode(m.Base);
+    }
+
+    /// <summary>Finished hands back to the island's own Bloub (his eyes shut, the island's Bloub opens his).</summary>
+    void EndFilmDone(IslandModel m)
+    {
+        if (!FilmDone) return;
+        FilmDone = false;
+        if (m.Film.Now == OrbFilm.Clip.Done && !m.Film.Out) m.Film.Stop();
     }
 
     /// <summary>The stage has come up.</summary>
@@ -268,7 +380,7 @@ public sealed class SkillsUi
     }
 
     /// <summary>He noticed: a little swell, and a blink.</summary>
-    static void React(IslandModel m, float amount = 1.08f)
+    internal static void React(IslandModel m, float amount = 1.08f)
     {
         m.Bloub.Squish.Snap(amount); m.Bloub.Squish.To(1, SpringSpec.Bounce);
         m.Bloub.Engine.Blink(m.Clock);
@@ -321,7 +433,7 @@ public sealed class SkillsUi
         int n = skill?.Steps.Count ?? 0;
         Array.Clear(Rw); Array.Clear(Tone);
         Seg = new float[n]; _home = new bool[n];
-        HlK = 0; _hlStep = -1; Badge = BadgeTick = 0; Chip1 = Chip2 = 1;
+        HlK = 0; _hlStep = -1; Chip1 = Chip2 = 1;
     }
 
     /// <summary>The goals' bullets, there at once (a skill opened from the list, a run started from anywhere).</summary>
@@ -430,7 +542,7 @@ public sealed class SkillsUi
             _home[k] = true;
             if (h.StepState[k] == 2) { Seg[k] = 1; if (BulletOf(k) is { } b) b.Check = 1; }
         }
-        Chip1 = Chip2 = 0; Badge = BadgeTick = 0;
+        Chip1 = Chip2 = 0;
         var back = _bullets.Where(b => b != null && !b.Dead).Cast<SkillMoons.Moon>().ToList();
         if (!ok)
         {
@@ -441,8 +553,42 @@ public sealed class SkillsUi
             Chip1 = Chip2 = 1;
             return;
         }
+        if (!RunCard && !RunStrip)
+        {
+            // A job in a game: he stayed in the island. The film's Finished plays in his seat, exactly as it is (its
+            // own paint, its eyes coming up, the green light on his shoulder), taking over from him in a blink.
+            Moons.Clear(); _bullets = [];
+            _doneViewAt = m.Clock;
+            FilmDone = true;
+            m.Bloub.Engine.Blink(m.Clock);
+            Moons.Tw.Later(0.1f, () =>
+            {
+                if (!FilmDone || Host.Phase != AutoPhase.Done) return;
+                m.Film.Toward = default; m.Film.Turn = false;
+                m.Film.Play(OrbFilm.Clip.Done, 0, stay: true);
+            });
+            Moons.Tw.Go(v => Chip1 = v, 0, 1, 0.36f, FilmEase.Back, 1.3f);
+            Moons.Tw.Go(v => Chip2 = v, 0, 1, 0.36f, FilmEase.Back, 1.42f);
+            return;
+        }
         float j = 0.5f;
-        if (back.Count > 0 && View is SkillView.Run or SkillView.Ask or SkillView.Recipe)
+        if (RunStrip && h.Skill is { } bar && View is SkillView.Run or SkillView.Ask)
+        {
+            // the run pill: the bar's pieces rise out of it as circles and fall into orbit around him (eight at most, spread over the job)
+            Moons.Clear();
+            int n = bar.Steps.Count, some = Math.Min(n, 8);
+            for (int k = 0; k < some; k++)
+            {
+                int at = some == n ? k : (int)MathF.Round(k * (n - 1) / (float)(some - 1));
+                var mo = Moons.Add(Hex(bar.Steps[at].Color), Piece(at));
+                mo.R = mo.RTo = BulletR;
+                bool odd = k % 2 == 1;
+                Moons.Tw.Later(0.12f + k * 0.08f, () => Moons.Join(mo, 0.66f, odd ? -0.24f : 0.24f));
+            }
+            _doneViewAt = m.Clock + 0.3;
+            j = 1.2f;
+        }
+        else if (back.Count > 0 && View is SkillView.Run or SkillView.Ask or SkillView.Recipe)
         {
             Moons.Ring(2.4f, 1.7f, 0.5f, -0.12f, 0.3f, 0);
             for (int k = 0; k < back.Count; k++)
@@ -464,10 +610,13 @@ public sealed class SkillsUi
         {
             _doneViewAt = m.Clock;
             // (shown without the run before it: his moons are simply there)
-            if (back.Count == 0 && RunCard && h.Skill is { } done) { Moons.Clear(); Orbit(done); }
+            if (back.Count == 0 && (RunCard || RunStrip) && h.Skill is { } done) { Moons.Clear(); Orbit(done); }
         }
         _bullets = [];
-        // he gathers himself, spins once (his eyes go right round), the moons swing wide; then the tick, and the confetti
+        // He gathers himself, spins once (his eyes go right round), the moons swing wide; then the confetti, and the
+        // ORB film's Finished takes over from him in a blink, exactly as it is: its green light on his shoulder is the
+        // tick. (There used to be a badge of our own drawn over him, a large green disc with a tick in it: "make it like
+        // the orb UI ... i mean the check mark", 2026-11-30.)
         Moons.Tw.Later(j, () => m.Bloub.Squish.To(0.86f, new SpringSpec(0.16f, 1f)));
         Moons.Tw.Later(j + 0.16f, () =>
         {
@@ -481,11 +630,15 @@ public sealed class SkillsUi
         Moons.Tw.Later(j + 0.97f, () =>
         {
             _confetti = true;
-            m.Bloub.Squish.Snap(0.89f); m.Bloub.Squish.To(1, SpringSpec.Bounce);
-            m.Bloub.Engine.Blink(m.Clock);
             m.Press.Snap(0.94f); m.Press.To(1, SpringSpec.Bounce);
-            Moons.Tw.Go(v => Badge = v, 0, 1, 0.34f, FilmEase.Back);
-            Moons.Tw.Go(v => BadgeTick = v, 0, 1, 0.3f, FilmEase.O2, 0.05f);
+            FilmDone = true;
+            m.Bloub.Engine.Blink(m.Clock);
+            Moons.Tw.Later(0.1f, () =>
+            {
+                if (!FilmDone || Host.Phase != AutoPhase.Done) return;
+                m.Film.Toward = default; m.Film.Turn = false;
+                m.Film.Play(OrbFilm.Clip.Done, 0, stay: true);
+            });
         });
         Moons.Tw.Go(v => Chip1 = v, 0, 1, 0.36f, FilmEase.Back, j + 1.2f);
         Moons.Tw.Go(v => Chip2 = v, 0, 1, 0.36f, FilmEase.Back, j + 1.32f);
@@ -510,6 +663,8 @@ public sealed class SkillsUi
         var was = _seen;
         _seen = phase;
         if (changed) _doneBegun = false;
+        if (FilmDone && phase != AutoPhase.Done) EndFilmDone(m);
+        Au.Update(m, dt);
         if (h.Notice is { } notice && phase == AutoPhase.Idle && !m.Welcoming && m.Mode is Mode.Dormant or Mode.Media or Mode.Focus or Mode.Split or Mode.Skill)
         {
             h.Notice = null;
@@ -517,9 +672,18 @@ public sealed class SkillsUi
             m.ShowInfo("Show me once", notice);
         }
         if (h.DemoFill && phase == AutoPhase.Ready) { h.DemoFill = false; StartRun(m, h.Skill, show: true); }
+        // he has written it (or could not: then it is typed as you gave it, and he says so): off he goes
+        if (_writing && !h.Writing)
+        {
+            _writing = false;
+            var job = _fill; _fill = null;
+            if (job != null && !h.Busy) { h.Wrote(job); if (AutoHost.Pretend) h.Demo("run"); else h.Run(job); }
+            phase = h.Phase; changed = phase != was; _seen = phase;
+        }
         // (something began by itself while he was asking, a job by the clock: the question is dropped)
         if (_fill != null && phase is AutoPhase.Teaching or AutoPhase.Thinking or AutoPhase.Running)
         {
+            if (_writing) { _writing = false; h.StopWriting(); }
             _fill = null;
             if (m.Focused == Field) m.FocusField(null);
         }
@@ -593,10 +757,27 @@ public sealed class SkillsUi
             case AutoPhase.Running:
                 if (changed)
                 {
-                    _runAt = m.Clock; _doneBegun = false; _confetti = false;
+                    _runAt = m.Clock; _doneBegun = false; _confetti = false; _round = 0;
                     // (in a game he stays in: nothing of his goes over it)
                     if (!m.Hidden && h.Skill?.Game != true) _wish = StageWish.Run; else h.StageOn = false;
-                    if (!RunCard) { Moons.Clear(); _taught.Clear(); _bullets = []; ResetCard(h.Skill); }
+                    if (RunStrip && h.Skill is { } piecework)
+                    {
+                        // the card folds into the run pill: each goal's circle drops into its piece of the bar and is gone
+                        var old = was == AutoPhase.Ready ? _bullets : [];
+                        foreach (var x in Moons.All) if (Array.IndexOf(old, x) < 0) x.Dead = true;
+                        Moons.Ring(2.4f, 1.7f, 0.5f, -0.12f, 0.3f, 0);
+                        ResetCard(piecework);
+                        for (int k = 0; k < old.Length; k++)
+                        {
+                            if (old[k] is not { Dead: false } mo) continue;
+                            int kk = k;
+                            mo.Home = null; mo.Orb = false; mo.Check = 0; mo.RTo = BulletR;
+                            Moons.Fly(mo, () => Bullet(kk), 0.4f + k * 0.03f, 0.16f, () => Moons.Tw.Go(v => mo.K = v, 1, 0, 0.16f, FilmEase.I2, 0, () => mo.Dead = true));
+                        }
+                        _bullets = []; _taught.Clear();
+                        StepAt = m.Clock;
+                    }
+                    else if (!RunCard) { Moons.Clear(); _taught.Clear(); _bullets = []; ResetCard(h.Skill); }
                     else if (h.Skill is { } job)
                     {
                         bool there = was == AutoPhase.Ready && _bullets.Length == Rows(job) && _bullets.All(b => b is { Dead: false, Orb: false });
@@ -607,6 +788,12 @@ public sealed class SkillsUi
                         NameAt = 0;
                         Moons.Tw.Go(v => DoBtn = v, there ? btn : 0, 0, 0.25f, FilmEase.I2);
                     }
+                }
+                // (the job goes round again, for the next thing you asked for: its bar starts empty)
+                if (h.Round != _round)
+                {
+                    _round = h.Round;
+                    if (h.Skill is { } again) { Seg = new float[again.Steps.Count]; _home = new bool[again.Steps.Count]; _hlStep = -1; }
                 }
                 // no stage came up (something else is on it): the run does not wait for him
                 if (!Out && h.StageOn && m.Clock - _runAt > 0.6) h.StageOn = false;
@@ -631,6 +818,8 @@ public sealed class SkillsUi
                 break;
         }
         if (phase != AutoPhase.Thinking && _looking) { _looking = false; m.Bloub.Engine.SetLook(null, m.Clock, 0.3); }
+        _listen.To(m.Mode == Mode.Skill && View == SkillView.Fill && _fill != null && !_writing ? 1 : 0);
+        _listen.Step(dt);
         if (phase != AutoPhase.Teaching) TeachBig = true;
         // (the job, or the lesson, was over before his stage could come up, something else being on it)
         if (_wish == StageWish.Run && phase != AutoPhase.Running || _wish == StageWish.Teach && phase != AutoPhase.Teaching) _wish = StageWish.None;
@@ -653,7 +842,7 @@ public sealed class SkillsUi
         int i = h.StepIndex;
         if (i != _hlStep && i >= 0 && i < skill.Steps.Count)
         {
-            _hlStep = i;
+            _hlStep = i; StepAt = Moons.Tw.Now;
             float y = RowC0 + Math.Min(i, MaxRows) * RowH;
             if (HlK < 0.05f) HlY.Snap(y);
             HlY.To(y);
@@ -693,16 +882,28 @@ public sealed class SkillsUi
         {
             case "teach": Teach(m); break;
             case "stop": h.Stop(); break;
+            case "skipstep": h.SkipStep(); break;
+            case "au": Au.Act(m, this, p); break;
             case "cancel": h.CancelTeaching(); break;
             case "skip": h.SkipThinking(); break;
             case "do" or "again": StartRun(m, h.Skill); break;
+            // "Modify": its dashboard (when, rules, steps, history) opens in the Automations tab
+            case "modify" when h.Skill is { } s && h.Phase == AutoPhase.Ready:
+                h.Close(); PutAway(m);
+                m.Tabs.Pin("skills"); m.SetMode(Mode.Full); m.Act("tab:skills");
+                Au.Act(m, this, ["sk", "au", "open", s.Id]);
+                break;
+            // "No": not now. Nothing is thrown away: it is in Automations, where it can be done later, or forgotten
+            case "no" when h.Phase == AutoPhase.Ready:
+                h.Close(); PutAway(m);
+                m.ShowInfo("Kept for later", "It is in Automations");
+                break;
             case "fill" when p.Length > 2:
-                if (p[2] == "go") FillGo(m); else if (p[2] == "cancel") FillCancel(m); else if (_fill != null) m.FocusField(Field);
+                if (p[2] == "go") FillGo(m); else if (p[2] == "cancel") FillCancel(m); else if (p[2] == "write") ToggleWrites(); else if (_fill != null && !_writing) m.FocusField(Field);
                 break;
             // a text step: "the same every time", or "different each time" (then he asks for it before each run)
             case "param" when h.Skill is { } s && h.Phase == AutoPhase.Ready && N(2) is >= 0 and var pi && pi < s.Steps.Count && s.Steps[pi] is { Kind: StepKind.Type, Secret: false } ps:
-                if (ps.Param.Length > 0) { ps.ParamWas = ps.Param; ps.Param = ""; }
-                else ps.Param = ps.ParamWas.Length > 0 ? ps.ParamWas : ps.Target is { Name.Length: > 0 } pt ? pt.Name : "text";
+                NextKind(ps);
                 h.Keep(s);
                 break;
             case "close": h.Close(); break;
@@ -739,10 +940,21 @@ public sealed class SkillsUi
         Host.StartTeaching();
     }
 
+    /// <summary>
+    /// A click on a text step's small word goes round its three kinds: "text" (the same every time), "different each
+    /// time" (he asks for it and types it as you give it), "Bloub writes it" (he asks what you want and writes it himself).
+    /// </summary>
+    public static void NextKind(Step st)
+    {
+        if (st.Param.Length == 0) { st.Param = st.ParamWas.Length > 0 ? st.ParamWas : st.Target is { Name.Length: > 0 } t ? t.Name : "text"; st.Writes = false; }
+        else if (!AutoHost.Writes(st)) st.Writes = true;
+        else { st.ParamWas = st.Param; st.Param = ""; st.Writes = null; }
+    }
+
     /// <summary>The words for a step's kind, small and grey beside it ("button", "choice", "text").</summary>
     public static string KindWord(Step s) => s.Kind switch
     {
-        StepKind.Type => s.Secret ? "you type it" : s.Param.Length > 0 ? "different each time" : "text",
+        StepKind.Type => s.Secret ? "you type it" : s.Param.Length == 0 ? "text" : AutoHost.Writes(s) ? "Bloub writes it" : "different each time",
         StepKind.Keys => "keys",
         StepKind.Macro => "your timing",
         StepKind.Scroll => "scroll",
