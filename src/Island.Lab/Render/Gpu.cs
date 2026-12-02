@@ -57,7 +57,7 @@ public sealed class Gpu : IDisposable
     Gpu(GpuDevice device, nint hwnd, int width, int height, float scale, bool ownsDevice)
     {
         Width = width; Height = height; Scale = scale;
-        _dev = device; _ownsDevice = ownsDevice;
+        _dev = device; _ownsDevice = ownsDevice; device.Surfaces++;
         Device = device.Device; Context = device.Context; D2DFactory = device.D2DFactory; DWrite = device.DWrite;
 
         using var dxgiDevice = Device.QueryInterface<IDXGIDevice>();
@@ -107,6 +107,9 @@ public sealed class Gpu : IDisposable
         SwapChain.Present(sync, PresentFlags.None);
     }
 
+    /// <summary>The device this surface draws on (a stage takes the island's: see <see cref="GpuDevice"/>).</summary>
+    public GpuDevice Dev => _dev;
+
     // Three buffers: the one we fill next is never the one DWM is still showing, so copying into it
     // doesn't wait. It still holds the frame presented three presents ago: refresh it with what changed
     // in the last three frames (each buffer gets the whole frame on its first use), then tell DWM which
@@ -147,15 +150,20 @@ public sealed class Gpu : IDisposable
         _frame.Dispose(); _frameTex.Dispose(); _backTex.Dispose(); D2D.Dispose();
         _visual.Dispose(); _target.Dispose(); _dcomp.Dispose();
         SwapChain.Dispose();
+        _dev.Surfaces--;
         if (_ownsDevice) _dev.Dispose(); else _dev.Trim();
     }
 }
 
 /// <summary>
-/// A graphics device and the factories that go with it. The island has one. The stage scenes (the intro, the
-/// "done" celebration) share a second one that is made once and kept: making a device for every scene left
-/// two system handles behind each time (the driver's own), started and stopped ten driver threads, and one
-/// object forgotten by a scene kept the whole device, with its full-screen frames, alive for good.
+/// A graphics device and the factories that go with it. The island has one, and the stage scenes (the intro, a
+/// session's Done, a job) draw on it too. They must: with a device of their own, whenever the island and the stage
+/// both presented in the same refresh, each present waited some 16 ms for the other's, and for as long as the island
+/// was animating under him he ran at 24 frames a second on a 144 Hz display (measured 2026-12-02 in the real island;
+/// a longer frame queue and DXGI_PRESENT_DO_NOT_WAIT did not help, one device did: 143 a second). Before that the
+/// stages had a second device, made once and kept, and before that one each: that left two system handles behind
+/// each time (the driver's own), started and stopped ten driver threads, and one object forgotten by a scene kept
+/// the whole device, with its full-screen frames, alive for good.
 /// </summary>
 public sealed class GpuDevice : IDisposable
 {
@@ -164,6 +172,8 @@ public sealed class GpuDevice : IDisposable
     public readonly ID2D1Factory1 D2DFactory;
     public readonly ID2D1Device D2DDevice;
     public readonly IDWriteFactory DWrite;
+    /// <summary>How many windows' surfaces draw on it now.</summary>
+    public int Surfaces;
 
     public GpuDevice()
     {
@@ -182,12 +192,13 @@ public sealed class GpuDevice : IDisposable
     /// <summary>
     /// Gives back what a closed surface held. D3D frees a released texture only at the next flush, and nothing
     /// flushes a device that has no surface left: without this a full-screen frame would stay in video memory.
+    /// (What D2D keeps ready, glyphs above all, goes only when no surface is left: the island's are in use.)
     /// </summary>
     public void Trim()
     {
         Context.ClearState();
         Context.Flush();
-        D2DDevice.ClearResources(0);
+        if (Surfaces <= 0) D2DDevice.ClearResources(0);
     }
 
     public void Dispose() { DWrite.Dispose(); D2DDevice.Dispose(); D2DFactory.Dispose(); Context.Dispose(); Device.Dispose(); }

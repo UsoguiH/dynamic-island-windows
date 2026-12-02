@@ -104,6 +104,7 @@ static class Program
         SetWindowPos(_hwnd, HWND_TOPMOST, _winX, _winY, pw, ph, SWP_NOACTIVATE);
 
         using var gpu = new Gpu(_hwnd, pw, ph, _scale);
+        _islandGpu = gpu;
         using var renderer = new FrameRenderer(gpu);
         _model = new IslandModel { Hwnd = _hwnd };
         _model.Skills.Pointer = () => _cursor;   // (the same pointer the hover uses, in the island's coordinates)
@@ -193,9 +194,18 @@ static class Program
                 nextCheck = now + 0.25;
                 _model.WindowAtTop = !Bench && WindowUnderIsland();
                 if (now >= nextTopmost) { nextTopmost = now + 2; SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
-                // Our own full-screen welcome makes Windows report "busy": ignore that while it plays.
-                // (…and when he is asking you something, he shows over anything: it cannot wait for you to look)
-                bool fullscreen = !Bench && _welcome == null && !_model.Skills.MustShow && FullscreenAppActive();
+                // Our own full-screen stage makes Windows report "busy": while one plays, what was in front before it still is.
+                if (_welcome == null)
+                {
+                    _model.OverApp = (!Bench || PretendFull != null) && FullscreenAppActive();
+                    _model.Presenting = _model.OverApp && _presenting;
+                    _model.OverD3D = _model.OverApp && _quns == 3;
+                }
+                // The island hides for a full-screen app or game. Not while he is out of it (a stage), not while he is
+                // asking you something (it cannot wait for you to look), and not at once when he is back from telling you
+                // a session is done: the island catches him and shows its banner first, then it goes again.
+                bool kept = now < _showUntil || now < _showUntil + 7 && _model.Mode == Mode.Alert && _model.AlertAgent != null;
+                bool fullscreen = _model.OverApp && _welcome == null && !_model.Skills.MustShow && !kept;
                 if (fullscreen != _model.Hidden)
                 {
                     Log($"hidden={fullscreen} reason={_lastFullscreenReason}");
@@ -272,7 +282,7 @@ static class Program
                 if (!_model.Hidden)
                 {
                     string who = pf.Agent?.Name ?? (pf.Title.EndsWith(" is done") ? pf.Title[..^8] : pf.Title);
-                    StartStage(mi.rcMonitor, g => new DoneFlight(g, _model.Film, who, pf.Agent?.Color), () => _model.DoneLanded(pf.Agent, pf.Title, pf.Text));
+                    StartStage(mi.rcMonitor, g => new DoneFlight(g, _model.Film, who, pf.Agent?.Color, mi.rcMonitor.Left, mi.rcMonitor.Top), () => _model.DoneLanded(pf.Agent, pf.Title, pf.Text));
                 }
                 else if (pf.Agent != null) _model.AgentAlert(pf.Agent, pf.Title, pf.Text);
             }
@@ -324,7 +334,7 @@ static class Program
                 }
                 // (back in the island, he is the island's again; the stage may stay a moment for what is still in the air)
                 if (w.Handed && !_stageHanded) { _stageHanded = true; landed(); }
-                if (w.Landed) { bool told = _stageHanded; _stageHanded = false; EndWelcome(); if (!told) landed(); }
+                if (w.Landed) { bool told = _stageHanded; _stageHanded = false; EndWelcome(); if (!told) landed(); _showUntil = now + 1.2; }
             }
             _hStage = Stopwatch.GetTimestamp() - st0;
             _hWait = _hMsg = 0;
@@ -405,7 +415,8 @@ static class Program
     /// <summary>Where a dragged file is caught: the top middle of the screen, around the island (DIPs).</summary>
     public const float CatchHalfW = 170, CatchH = 96;
     static bool InCatchZone(Vector2 p) => p.Y >= -2 && p.Y <= CatchH && MathF.Abs(p.X - IslandModel.CX) <= CatchHalfW;
-    static GpuDevice? _stageDevice;
+    static GpuDevice? _stageDevice;   // (only if the island's own is lost)
+    static Gpu? _islandGpu;
     static int _stillTicks;
     static nint _shownCursor;
 
@@ -428,6 +439,8 @@ static class Program
         double work = (t2 - t0) * f;
         if (work > _pWorst) _pWorst = work;
         if (work > 6) _pSlow++;
+        if (work > 5) Log(FormattableString.Invariant($"island slow update={(t1 - t0) * f:0.0} render={(t2 - t1) * f:0.0} of which present={Math.Max(0, Gpu.LastPresentMs):0.0} probe={FrameRenderer.ProbeMs - _sProbe:0.0} draw={FrameRenderer.DrawMs - _sDraw:0.0} flush={FrameRenderer.FlushMs - _sFlush:0.0} stage={(_welcome != null ? 1 : 0)}"));
+        if (now - _perfAt < 3) (_sProbe, _sDraw, _sFlush) = (FrameRenderer.ProbeMs, FrameRenderer.DrawMs, FrameRenderer.FlushMs); else _sProbe = _sDraw = _sFlush = 0;
         if (Gpu.LastPresentMs >= 0) { _pPres += Gpu.LastPresentMs; _pDrawn++; Gpu.LastPresentMs = -1; }
         if (now - _perfAt < 3) return;
         double s = now - _perfAt;
@@ -449,6 +462,7 @@ static class Program
         _pWorst = 0; _pSlow = 0; (_pGc0, _pGc2, _pPause, _pAlloc) = (g0, g2, gp, GC.GetTotalAllocatedBytes(false));
     }
     static double _pClock;   // (the island's clock at the last report: it must run at 1.00x of real time)
+    static double _sProbe, _sDraw, _sFlush;
     static double _pWorst; static int _pSlow, _pGc0, _pGc2; static TimeSpan _pPause; static long _pAlloc;
     static string? _demo = Environment.GetEnvironmentVariable("ISLAND_DEMO");
     static (string Id, double At)? _demoToggle;
@@ -735,13 +749,19 @@ static class Program
     /// <summary>Opens a full-screen click-through stage where Bloub leaves the island for a moment.</summary>
     static void StartStage(RECT mon, Func<Gpu, StageScene> make, Action landed, bool bloubOut = true)
     {
+        long made0 = Stopwatch.GetTimestamp();
         var hwnd = CreateOverlay("Island Stage");
         int w = mon.Right - mon.Left, h = mon.Bottom - mon.Top;
         SetWindowPos(hwnd, HWND_TOPMOST, mon.Left, mon.Top, w, h, SWP_NOACTIVATE);
-        // every stage draws on the same device, made at the first one and kept (a driver reset replaces it)
-        if (_stageDevice is { Lost: true }) { _stageDevice.Dispose(); _stageDevice = null; }
-        _stageDevice ??= new GpuDevice();
-        var gpu = new Gpu(_stageDevice, hwnd, w, h, _scale);
+        // every stage draws on the island's own device: on another, the two presents of a refresh wait for each other
+        // (see GpuDevice). One of its own only if the island's is lost (a driver reset).
+        var device = _islandGpu is { Dev.Lost: false } island ? island.Dev : null;
+        if (device == null)
+        {
+            if (_stageDevice is { Lost: true }) { _stageDevice.Dispose(); _stageDevice = null; }
+            device = _stageDevice ??= new GpuDevice();
+        }
+        var gpu = new Gpu(device, hwnd, w, h, _scale);
         var scene = make(gpu);
         // The island's Bloub anchor, converted to the stage window's DIPs.
         scene.Target = () => (new Vector2((_winX - mon.Left) / _scale + _model.Face.X.Value, (_winY - mon.Top) / _scale + _model.Face.Y.Value),
@@ -753,17 +773,21 @@ static class Program
             _model.Face.Opacity.Snap(0);
         }
         _welcome = (scene, gpu, hwnd, landed);
-        Diag.Log($"stage start {scene.GetType().Name}");
+        Diag.Log($"stage start {scene.GetType().Name} (made in {Stopwatch.GetElapsedTime(made0).TotalMilliseconds:0} ms, {w}x{h})");
     }
 
     static void EndWelcome()
     {
         if (_welcome is not { } w) return;
         _welcome = null;
+        long e0 = Stopwatch.GetTimestamp();
         w.scene.Dispose();
+        long e1 = Stopwatch.GetTimestamp();
         w.gpu.Dispose();
+        long e2 = Stopwatch.GetTimestamp();
         DestroyWindow(w.hwnd);
-        Diag.Log("welcome end");
+        double f = 1000.0 / Stopwatch.Frequency;
+        Diag.Log(FormattableString.Invariant($"welcome end (scene {(e1 - e0) * f:0.0} ms, surface {(e2 - e1) * f:0.0} ms, window {(Stopwatch.GetTimestamp() - e2) * f:0.0} ms)"));
     }
 
     /// <summary>
@@ -837,25 +861,46 @@ static class Program
 
     /// <summary>A game/video is fullscreen: Windows says so, or the foreground window covers the whole monitor.</summary>
     static string _lastFullscreenReason = "";
+    static int _quns;            // what Windows said last (2: a full-screen app, 3: a Direct3D full-screen game, 4: presenting)
+    static bool _presenting;     // presentation mode, or a slide show in front: nothing of his shows
+    static double _showUntil = -100;   // the island keeps showing until then (he has just come back into it)
+    /// <summary>
+    /// Dev: ISLAND_FULLSCREEN=2|3|4, as if such an app were in front (what Windows would say), to try what he does over
+    /// a game without one. "3:20": for the first 20 seconds, then you are out of it.
+    /// </summary>
+    static readonly string? PretendFull = Environment.GetEnvironmentVariable("ISLAND_FULLSCREEN");
+    static readonly long _pretendFrom = Stopwatch.GetTimestamp();
     static readonly string LogPath = Path.Combine(Path.GetTempPath(), "islandlab.log");
     static void Log(string s) => Diag.Write(s);
 
     static bool FullscreenAppActive()
     {
+        _quns = 0; _presenting = false;
+        if (PretendFull != null)
+        {
+            var parts = PretendFull.Split(':');
+            if (parts.Length > 1 && double.TryParse(parts[1], System.Globalization.CultureInfo.InvariantCulture, out double secs)
+                && Stopwatch.GetElapsedTime(_pretendFrom).TotalSeconds > secs) { _lastFullscreenReason = "pretend: out of it"; return false; }
+            _quns = int.TryParse(parts[0], out int q) ? q : 2; _presenting = _quns == 4;
+            _lastFullscreenReason = $"pretend quns={_quns}"; return true;
+        }
         var fg = GetForegroundWindow();
         var cls = fg != 0 ? ClassName(fg) : "";
+        bool slides = cls == "screenClass";   // (a PowerPoint slide show)
         // Windows' own surfaces cover the whole screen too (Start, Search, the notification centre, Task View,
         // Alt+Tab): the island stays for those. It used to vanish every time the Start menu opened.
         if (ShellSurface(cls)) return false;
         if (SHQueryUserNotificationState(out int state) == 0 && state is 2 or 3 or 4)
-        { _lastFullscreenReason = $"quns={state}"; return true; }
+        { _quns = state; _presenting = state == 4 || slides; _lastFullscreenReason = $"quns={state}"; return true; }
         if (fg == 0 || fg == _hwnd || fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
         GetWindowRect(fg, out var r);
         var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
         GetMonitorInfoW(MonitorFromWindow(fg, 2), ref mi);
         _lastFullscreenReason = $"fg={cls} rect={r.Left},{r.Top},{r.Right},{r.Bottom}";
-        return r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top &&
-               r.Right >= mi.rcMonitor.Right && r.Bottom >= mi.rcMonitor.Bottom;
+        bool covers = r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top &&
+                      r.Right >= mi.rcMonitor.Right && r.Bottom >= mi.rcMonitor.Bottom;
+        _presenting = covers && slides;
+        return covers;
     }
 
     /// <summary>A window that belongs to Windows itself, not to an app or a game.</summary>

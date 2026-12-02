@@ -66,21 +66,40 @@ public abstract class StageScene : IDisposable
     protected bool ParticlesAlive => _parts.Count > 0 || _ripples.Count > 0;
     double _drawnAt = -10;
 
+    // ISLAND_PERF=1: where a stage's frame goes, a line a second (ms a frame: his steps, the drawing calls, D2D's
+    // flush, the present; the longest frame; the longest time from one frame to the next)
+    static readonly bool Perf = Environment.GetEnvironmentVariable("ISLAND_PERF") == "1";
+    double _pfAt, _pfU, _pfD, _pfE, _pfP, _pfWorst, _pfGap; int _pfN; long _pfLast;
+
     public void Frame(float dt, Vector2 cursor)
     {
+        long p0 = Perf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         T += dt;
         Update(dt, cursor);
         StepParticles(dt);
         if (RestRate > 0 && T - _drawnAt < 1 / RestRate) return;
         _drawnAt = T;
+        long p1 = Perf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         Gpu.BeginFrame();
         Ctx.BeginDraw();
         Ctx.Transform = Matrix3x2.Identity;
         Ctx.Clear(new Color4(0, 0, 0, 0));
         Draw();
+        long p2 = Perf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var hr = Ctx.EndDraw();
         if (hr.Failure) Diag.Log($"stage EndDraw failed 0x{hr.Code:X8}");
+        long p3 = Perf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         Gpu.Present(0);
+        if (!Perf) return;
+        long p4 = System.Diagnostics.Stopwatch.GetTimestamp(); double f = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        _pfU += (p1 - p0) * f; _pfD += (p2 - p1) * f; _pfE += (p3 - p2) * f; _pfP += (p4 - p3) * f; _pfN++;
+        _pfWorst = Math.Max(_pfWorst, (p4 - p0) * f);
+        if (_pfLast != 0) _pfGap = Math.Max(_pfGap, (p0 - _pfLast) * f);
+        _pfLast = p0;
+        if ((p4 - p0) * f > 5) Diag.Write(FormattableString.Invariant($"stage slow t={T:0.00} update={(p1 - p0) * f:0.0} draw={(p2 - p1) * f:0.0} flush={(p3 - p2) * f:0.0} present={(p4 - p3) * f:0.0}"));
+        if (T - _pfAt < 1) return;
+        Diag.Write(FormattableString.Invariant($"stage perf t={T:0.0} frames={_pfN / (T - _pfAt):0}/s update={_pfU / _pfN:0.00} draw={_pfD / _pfN:0.00} flush={_pfE / _pfN:0.00} present={_pfP / _pfN:0.00} worst={_pfWorst:0.0} gap={_pfGap:0.0}"));
+        _pfAt = T; _pfU = _pfD = _pfE = _pfP = _pfWorst = _pfGap = 0; _pfN = 0;
     }
 
     protected abstract void Update(float dt, Vector2 cursor);

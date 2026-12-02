@@ -11,12 +11,12 @@ namespace Island.Lab.Island;
 /// <summary>
 /// A session finished: he himself comes to your pointer and tells you. Nothing opens in the island.
 /// <list type="number">
-/// <item>he looks at your pointer first, crouches in his seat and flies out fast on an arc,
-/// growing as he comes, in his own solid white, and touches down a little short of your pointer. His trail is Grok
-/// Bot's rainbow tail: a bundle of its ribbons side by side along the way he has come, drawn in as he stops;</item>
-/// <item>without stopping he springs up into a real backflip that carries him the rest of the way onto his spot: his
-/// eyes go right round, up over the top, behind him and back. He lands below your pointer and to its left (never on
-/// it), hard, and bounces once;</item>
+/// <item>he looks at your pointer first and holds the look; then he comes out as the ball of the Grok Bot launch
+/// film does, the same move as the first step of a job (animations.md 2.10 and 5.4; <see cref="FlatBloub"/>,
+/// <see cref="GrokTrack"/>): flat, drawn out into a pill by his speed, in fast from the island, along the floor
+/// beside his spot, up off it, his eyes over his top, a drop, a little past his place and back. No crouch, no flip
+/// and no tail on the way out ("make it like the first blue animation in ctrl alt p for the movement", 2026-11-30);</item>
+/// <item>he comes to rest below your pointer and to its left (never on it);</item>
 /// <item>then, with a blink, the film's Finished takes over, exactly as it plays after you give the island a file, from
 /// its first frame, in its own paint, at its own speed: its eyes shut and go down, the blue fills him, the green light
 /// comes on, its eyes come up from under him and look up, nod and blink;</item>
@@ -38,8 +38,15 @@ public sealed class DoneFlight : StageScene
     // where he is (his middle, before a hop lifts him), how fast (smoothed, as drawn), how big
     Vector2 _p, _prevC, _vs, _from, _seat, _fv;
     float _r, _trip = 1, _hopY;
-    Vector2 _touch;   // where he touches down and springs into the backflip
-    bool _begun, _crouched, _touched, _jumped, _landed, _bounced, _handed, _isFilm;
+    bool _begun, _crouched, _handed, _isFilm, _there, _noPointer;
+    // the way out: the launch film's ball
+    readonly FlatBloub _flat = new();
+    readonly int _monLeft, _monTop;
+    Vector2 _fvel, _fprev;
+    float _et, _diveK = 1, _mx = 1, _axis, _stretch, _lit;
+    bool _lightUnder, _asked;
+    Task<bool>? _reading;
+    Vector2 _readAt;
     double _leapAt = -1, _arrive = -1, _filmAt = -1, _homeAt = -1, _homeLeap = -1;
     int _side = -1, _below = 1;   // (-1: he keeps to the left of your pointer, looking up at it on his right, as in the film)
     float _light = 1;   // the film's light and grey, going out on his way home
@@ -60,30 +67,42 @@ public sealed class DoneFlight : StageScene
 
     /// <summary>His radius at your pointer.</summary>
     const float Radius = 48;
-    /// <summary>He crouches in his seat this long before he leaps.</summary>
-    const float Crouch = 0.11f;
-    /// <summary>The backflip: he touches down this far short of his spot, is on the ground this long, then in the air this long, as high as this (in his radii).</summary>
-    const float Carry = 80, Kick = 0.08f, Air = 0.5f, Height = 0.95f;
-    /// <summary>His eyes go right round, up over the top and behind him, over this long (from the take-off): a real backflip.</summary>
-    const float FlipTime = 0.62f;
-    /// <summary>From the take-off: the film's Finished takes over, from its first frame (he has landed and bounced, and his eyes are back in front; a blink hands over).</summary>
-    const float FilmAfter = 0.74f;
+    /// <summary>He looks at your pointer from his seat this long before he comes out.</summary>
+    const float Hold = 0.3f;
+    /// <summary>With no pointer on the screen, his place is this far under his seat in the island.</summary>
+    const float Calm = 150;
+    /// <summary>Dev: ISLAND_POINTER=hidden, as if a game had taken the pointer.</summary>
+    static readonly bool PretendNoPointer = Environment.GetEnvironmentVariable("ISLAND_POINTER") == "hidden";
     /// <summary>Seconds from the bubble budding to his setting off home.</summary>
     const float Speaks = 5.4f;
     const string Words = "I'm done";
-    static readonly Color4 Milk = new(0.97f, 0.97f, 0.98f, 1);
+    static readonly Color4 Milk = new(0.97f, 0.97f, 0.98f, 1), Coal = new(0.045f, 0.045f, 0.055f, 1);
+    /// <summary>Dev: ISLAND_STAGE_INK=black|white, as over a light page or a dark one, without reading the screen (to film both). The word is the job's ball's: here he is white on both.</summary>
+    static readonly string? ForceInk = Environment.GetEnvironmentVariable("ISLAND_STAGE_INK");
     /// <summary>His own paint out here: one solid porcelain white, lit from the upper left (top, middle, rim).</summary>
     internal static readonly Color4[] White = [new(1, 1, 1, 1), new(0.961f, 0.961f, 0.973f, 1), new(0.80f, 0.805f, 0.84f, 1)];
     readonly Color4 _agent;
     readonly bool _hasAgent;
     readonly Color4[] _skin = new Color4[3];
 
-    public DoneFlight(Gpu gpu, OrbFilm film, string name, uint? color = null) : base(gpu)
+    public DoneFlight(Gpu gpu, OrbFilm film, string name, uint? color = null, int monLeft = 0, int monTop = 0) : base(gpu)
     {
-        _film = film; _name = name;
+        _film = film; _name = name; _monLeft = monLeft; _monTop = monTop;
         _hasAgent = color != null;
         _agent = color is { } c ? Canvas.Rgba(c) : White[1];
         Paint();
+    }
+
+    /// <summary>
+    /// Reads the screen under his spot, off the drawing thread. The picture of the screen takes 18 to 30 ms (measured),
+    /// and it was taken in the very frame he leaps: the fastest of the whole move stood still for it.
+    /// </summary>
+    void ReadUnder(Vector2 spot)
+    {
+        _readAt = spot;
+        if (ForceInk != null) { _lightUnder = ForceInk == "black"; return; }
+        float r = Radius, scale = Gpu.Scale; int left = _monLeft, top = _monTop;
+        _reading = Task.Run(() => FlatBloub.LightUnder(spot, r, scale, left, top, false));
     }
 
     static Color4 Mix(Color4 a, Color4 b, float t) => new(a.R + (b.R - a.R) * t, a.G + (b.G - a.G) * t, a.B + (b.B - a.B) * t, 1);
@@ -93,6 +112,7 @@ public sealed class DoneFlight : StageScene
     {
         for (int i = 0; i < 3; i++) _skin[i] = White[i];
         Ink = _skin[1]; Body.ShadeBottom = _skin[2]; Body.ShadeHighlight = 1;
+        _flat.Skin = _skin;
     }
 
     // ---------------------------------------------------------------- curves
@@ -149,42 +169,52 @@ public sealed class DoneFlight : StageScene
     protected override void Update(float dt, Vector2 cursor)
     {
         var (home, r0) = Target();
-        if (!_begun)
+        if (!_begun) { _begun = true; _seat = home; _p = home; _prevC = home; _fprev = home; _r = r0; _flat.HoldBlinks(60); }
+        // Your pointer is not on the screen: a game has it (it reads the mouse as motion, and where the pointer "is" is the
+        // middle of your view, on your crosshair). He does not go there. He comes out to a place of his own under the
+        // island and says it there. Decided as he sets off, and kept: a menu opening in the game does not send him off.
+        if (_leapAt < 0)
         {
-            _begun = true; _seat = home; _p = home; _prevC = home; _r = r0;
-            _squash.To(0.8f, new SpringSpec(0.12f, 1f));               // he gathers himself…
+            bool none = PretendNoPointer || Auto.InputIn.PointerCaptured();
+            if (none != _noPointer) { _noPointer = none; Diag.Log("done flight: " + (none ? "no pointer on the screen (a game has it): his place is under the island" : "to your pointer")); }
         }
+        if (_noPointer) cursor = _seat + new Vector2(Radius + 18, Calm - (Radius + 22));
         var spot = Spot(cursor);
+        // What is under his spot is read as the stage opens, while he still sits (and again as he leaps, if your pointer
+        // has gone elsewhere since); he takes the answer when it is there.
+        if (!_asked) { _asked = true; ReadUnder(spot); }
+        if (_reading is { IsCompleted: true } read) { _lightUnder = read.IsCompletedSuccessfully && read.Result; _reading = null; }
 
-        // ---- out to your pointer, fast: an arc down (smooth off the mark, still moving as he touches down) to a point
-        // a little short of his spot, beside it on the side he comes from
-        if (_leapAt < 0 && T >= Crouch)
+        // ---- out to your pointer: the launch film's entrance, the same move as the first step of a job. He looks at
+        // your pointer from his seat and holds the look; then in fast, along the floor beside his spot, up off it, his
+        // eyes over his top, a drop, a little past his place and back. It starts in the island, not off the top of the
+        // film's picture: that difference is given up smoothly by the time he meets the floor. Your pointer may move
+        // while he comes: his spot goes with it.
+        if (_leapAt < 0 && T >= Hold)
         {
-            _leapAt = T; _from = _p;
-            float dx = spot.X - _from.X;
-            _touch = spot + new Vector2(-(MathF.Abs(dx) > 40 ? MathF.Sign(dx) : -_side) * Carry, 0);
-            _touch.X = Math.Clamp(_touch.X, Radius + 8, W - Radius - 8);
-            _trip = Math.Clamp(0.3f + Vector2.Distance(_from, _touch) / 3600f, 0.34f, 0.52f);
-            _arrive = _leapAt + _trip;
-            _squash.To(1, new SpringSpec(0.26f, 0.55f));               // …and stretches as he leaps
+            _leapAt = T; _from = _p; _et = 0;
+            // (the film comes in from the right; from the other side, or where its floor would be off the screen, its mirror)
+            _mx = _from.X >= spot.X ? 1 : -1;
+            float fx = spot.X - 2.07f * Radius * 2 * _mx;
+            if (fx < Radius || fx > W - Radius) _mx = -_mx;
+            // (from further off than the film's dive, eight of his diameters, the dive takes that much longer)
+            var floor = spot + new Vector2(-2.07f * _mx, 0.25f) * (Radius * 2);
+            _diveK = Math.Clamp(Vector2.Distance(_from, floor) / (Radius * 2) / 8f, 1, 2.4f);
+            if (Vector2.Distance(spot, _readAt) > Radius * 2) ReadUnder(spot);
         }
-        // ---- the backflip, the rest of the way: he springs up off the ground at once, his eyes go up over the top
-        // and behind him, at the top the light bursts on, then, while his eyes are away, the film's Finished takes over
-        // (its eyes come up from under him and roll up toward your pointer); he lands on his spot hard and bounces once.
-        double jump = _arrive < 0 ? -1 : _arrive + Kick, land = jump + Air;
-        const float H2 = 0.16f, Air2 = Air * 0.41f;    // the bounce: a sixth of the height, its time by the square root (animations.md 2.8)
-        if (_homeAt < 0 && _leapAt >= 0 && T < _arrive)
+        if (_homeAt < 0 && _leapAt >= 0 && !_there)
         {
-            float u = (float)((T - _leapAt) / _trip);
-            _p = Bez(_from, Arc(_from, _touch, 0.3f), _touch, 0.6f * Smoother(u) + 0.4f * u);
-            _r = r0 + (Radius - r0) * Smoother(MathF.Min(1, u * 1.15f));
+            _et += dt * (1 / _diveK + (1 - 1 / _diveK) * Smooth(GrokTrack.Floor * 0.55f, GrokTrack.Floor, _et));
+            var po = GrokTrack.At(_et);
+            float d = Radius * 2, small = r0 / Radius;
+            Vector2 M(Vector2 v) => new(v.X * _mx, v.Y);
+            _p = spot + M(po.At) * d + (1 - Smooth(0, GrokTrack.Floor, _et)) * (_from - (spot + M(GrokTrack.Start) * d));
+            _r = Radius * (small + (po.Scale - small) * Smooth(0, 0.125f, _et));
+            _flat.Pose(M(po.Face), po.Roll * _mx, po.Gap, po.EyeH);
+            if (!_handed && _et >= GrokTrack.Length - 0.105f) { _handed = true; _flat.Blink(T); }   // (his eyes are shut exactly as he comes to rest, and the film's open: the hand-over)
+            if (_et >= GrokTrack.Length) { _there = true; _arrive = T; _p = spot; _r = Radius; _fv = default; }
         }
-        else if (_homeAt < 0 && _arrive >= 0 && T < land)
-        {
-            _r = Radius;
-            _p = Vector2.Lerp(_touch, spot, (float)Math.Clamp((T - jump) / Air, 0, 1));   // (the flip carries him onto his spot)
-        }
-        else if (_homeAt < 0 && _arrive >= 0)
+        else if (_homeAt < 0 && _there)
         {
             // there: he keeps by your pointer, a critically damped follow
             _r = Radius;
@@ -194,42 +224,35 @@ public sealed class DoneFlight : StageScene
         }
         var me = Centre;
         if (_homeAt < 0) _toward = (cursor - me) / MathF.Max(1, _r);
-        if (_arrive >= 0 && _homeAt < 0)
+        // ---- there: with that blink the film's Finished takes over, from its first frame, exactly as it is
+        if (_there && !_isFilm && _homeAt < 0)
         {
-            if (!_touched && T >= _arrive) { _touched = true; _squash.To(0.9f, new SpringSpec(0.06f, 1f)); E.SetExpression(BloubExpressionId.Excite, T); }
-            if (!_jumped && T >= jump) { _jumped = true; _squash.To(1, new SpringSpec(0.24f, 0.5f)); }
-            if (!_landed && T >= land) { _landed = true; _squash.Velocity -= 3.4f; }
-            if (!_bounced && T >= land + Air2) { _bounced = true; _squash.Velocity -= 1.3f; }
-            if (!_handed && T >= jump + FilmAfter - 0.1) { _handed = true; E.Blink(T); }   // (his eyes shut as the film's open: the hand-over)
-            float u1 = (float)((T - jump) / Air), u2 = (float)((T - land) / Air2);
-            _hopY = u1 > 0 && u1 < 1 ? 4 * Height * Radius * u1 * (1 - u1) : u2 > 0 && u2 < 1 ? 4 * H2 * Radius * u2 * (1 - u2) : 0;
-            if (!_isFilm && T >= jump + FilmAfter)
-            {
-                _isFilm = true; _filmAt = T;
-                _film.Toward = _toward;
-                _film.Turn = false;                                     // (exactly as in the film: only mirrored when your pointer is on his other side)
-                _film.Play(OrbFilm.Clip.Done, 0, stay: true);
-                _film.Out = true;
-            }
+            _isFilm = true; _filmAt = T;
+            _film.Toward = _toward;
+            _film.Turn = false;                                     // (exactly as in the film: only mirrored when your pointer is on his other side)
+            _film.Play(OrbFilm.Clip.Done, 0, stay: true);
+            _film.Out = true;
         }
         if (_isFilm) _film.Toward = _homeAt < 0 || (home - me).Length() > _r * 1.5f ? (_homeAt < 0 ? _toward : (home - me) / MathF.Max(1, _r)) : _film.Toward;
 
-        // ---- his eyes before the film has them: as he springs up they go right round, up over the top and behind him
-        // (the film then brings its own up from under him, so they come all the way round)
-        if (!_isFilm)
-        {
-            if (_arrive >= 0 && T >= jump)
-            {
-                float k = InOutCubic((float)((T - jump) / FlipTime));
-                var at = LookAt(cursor - me);
-                E.SetLook(at with { Pitch = at.Pitch - 360 * (1 - k) }, T, 1 / 240.0);   // (rising all the way: up over the top, behind him)
-            }
-            else if (_arrive >= 0 && T >= _arrive) E.SetLook(LookAt(cursor - me) with { Pitch = -8 }, T, 0.06);   // (touching down: a glance down)
-            else E.SetLook(LookAt(cursor - me), T, _leapAt < 0 ? 0.35 : BloubEngine.LookMorph);
-        }
+        // ---- the flat ball of the way out: his eyes on your pointer from his seat; his speed alone draws him out, at
+        // once; white everywhere. Flat where the screen under his spot is dark; where it is light he wears his own light, the
+        // paint the film's Finished starts in, because a flat white ball on a white page is not there at all. He was black
+        // there, as a job's ball is: "why the orb sometime be black orb in white screen ... please fix it" (2026-12-02).
+        if (_leapAt < 0) { var to = cursor - me; float far = to.Length(); _flat.Look(far < 1 ? default : to / far * (0.5f * MathF.Min(1, far / (_r * 3 + 1)))); }
+        if (dt > 0) _fvel = Vector2.Lerp(_fvel, (_p - _fprev) / dt, 1 - MathF.Exp(-dt / 0.006f));
+        _fprev = _p;
+        float fast = _leapAt >= 0 && !_there ? _fvel.Length() : 0;
+        if (fast > 30) _axis = MathF.Atan2(_fvel.Y, _fvel.X);
+        _stretch += (FlatBloub.Stretch(fast, _r) - _stretch) * (1 - MathF.Exp(-dt / 0.006f));
+        if (_stretch < 0.002f) _stretch = 0;
+        _lit += ((_leapAt >= 0 && _lightUnder ? 1 : 0) - _lit) * (1 - MathF.Exp(-dt / 0.06f));
+        _flat.Ink = Milk; _flat.EyeInk = Coal; _flat.Lit = _lit;
+        _flat.Step(dt, T);
 
-        // he speaks once Finished's eyes are in
-        if (_saidAt < 0 && _isFilm && (_film.EyesIn || T > _filmAt + 1.2)) _saidAt = T;
+        // he speaks as he comes to rest (0.06 s on: the flat ball is half off him). It used to wait for Finished's eyes to
+        // be in, 1.1 s later, and then open slowly: "it take so much time to apper now" (2026-12-02).
+        if (_saidAt < 0 && _isFilm) _saidAt = _filmAt + 0.06;
 
         // ---- home: the bubble back in him, he looks home, crouches, and flies back on a curve
         if (_homeAt < 0 && (_saidAt >= 0 && T > _saidAt + Speaks || T > 13)) { _homeAt = T; _hopY = 0; }
@@ -263,7 +286,7 @@ public sealed class DoneFlight : StageScene
         _hist.Add((T, c, _r));
         while (_hist.Count > 0 && T - _hist[0].T > TrailSpan + 0.05) _hist.RemoveAt(0);
         // the tail comes out while he flies fast (in 0.35 s) and is drawn back in as he slows (over 0.5 s), as Grok Bot's trails are
-        _ret = Math.Clamp(_ret + (_vs.Length() > 420 ? -dt / 0.35f : dt / 0.5f), 0, 1);
+        _ret = Math.Clamp(_ret + (_isFilm && _vs.Length() > 420 ? -dt / 0.35f : dt / 0.5f), 0, 1);
         if (_ret >= 1) _hue0 = -1;   // (all drawn in: the next time he flies, a new tail is thrown out)
     }
 
@@ -295,10 +318,25 @@ public sealed class DoneFlight : StageScene
         {
             var (_, _, _, _, body) = OrbFilm.OutLight(_toward);
             _film.DrawOut(Ctx, C.Factory, C.Brush(new Color4(0, 0, 0, 1)), c, _r / body, 1, wash: true);   // (exactly as after a file: its own paint, its blue, its light, its eyes)
+            // (the hand-over: the flat ball of the way out goes off him in an eighth of a second, behind the blink)
+            float gone = (float)((T - _filmAt) / 0.12);
+            if (gone < 1 && _homeAt < 0)
+            {
+                Ctx.Transform = Matrix3x2.Identity;
+                var ink = _flat.Ink;
+                _flat.Ink = Canvas.WithA(ink, 1 - gone);
+                _flat.Draw(Ctx, Gpu.D2DFactory, C, c, _r, _axis, _stretch, T, 0);   // (no eyes of his own any more: the film's open through him)
+                _flat.Ink = ink;
+            }
+        }
+        else if (_homeAt >= 0)
+        {
+            Body.Draw(Ctx, Gpu.D2DFactory, E.Sample(T), c, _r, Ink, 1);   // (he was called home before he ever got there)
         }
         else
         {
-            Body.Draw(Ctx, Gpu.D2DFactory, E.Sample(T), c, _r, Ink, 1);
+            Ctx.Transform = Matrix3x2.Identity;
+            _flat.Draw(Ctx, Gpu.D2DFactory, C, c, _r, _axis, _stretch, T);
         }
         Ctx.Transform = Matrix3x2.Identity;
         Say();
@@ -437,7 +475,7 @@ public sealed class DoneFlight : StageScene
     // it is read from across the screen.
     const float NameSize = 17, TextSize = 15, Line1 = 24, Line = 21, PadX = 16, PadY = 10, Rad = 19, Tight = 6, MaxW = 320, Bud = 13, Tag = 9, TagGap = 8;
     /// <summary>Seconds from the budding: the thread lets go and the drop starts to swell into the message.</summary>
-    const float OpenAt = 0.2f;
+    const float OpenAt = 0.1f;
 
     (float W, float H, string Name) BubbleSize() => _size ??= Measure();
 
@@ -479,7 +517,7 @@ public sealed class DoneFlight : StageScene
         var bcTo = shut < 0.24f ? corner : Centre + (rim - Centre) * 0.5f;
         float openTo = shut >= 0 ? (shut < 0.1f ? 1 : 0) : since < OpenAt ? 0 : 1;
         _words = shut < 0 ? 1 : MathF.Max(0, 1 - shut / 0.1f);
-        float ok = shut < 0 ? 11f : 15f, pk = shut < 0 ? 12f : 16f;
+        float ok = shut < 0 ? 17f : 15f, pk = shut < 0 ? 18f : 16f;
         int n = Math.Max(1, (int)MathF.Ceiling(dt * 120)); float h = dt / n;
         for (int i = 0; i < n; i++)
         {
@@ -505,7 +543,7 @@ public sealed class DoneFlight : StageScene
     (Vector2 C, float R) Dot()
     {
         var (x, y, w, h) = Box();
-        float since = (float)(T - _saidAt), grow = _closeAt < 0 ? 0.25f + 0.75f * BackOut(since / 0.18f) : 1;
+        float since = (float)(T - _saidAt), grow = _closeAt < 0 ? 0.25f + 0.75f * BackOut(since / 0.1f) : 1;
         return (new Vector2(x + w / 2, y + h / 2), MathF.Min(w, h) / 2 * grow);
     }
 
@@ -518,7 +556,7 @@ public sealed class DoneFlight : StageScene
         var (dc, dr) = Dot();
         float d = Vector2.Distance(c, dc);
         float since = (float)(T - _saidAt), shut = _closeAt < 0 ? -1 : (float)(T - _closeAt);
-        float v = 0.42f * (shut < 0 ? 1 - Smooth(0.08f, OpenAt, since) : Smooth(0.22f, 0.32f, shut)) * (1 - Smooth(0.02f, 0.2f, _open));
+        float v = 0.42f * (shut < 0 ? 1 - Smooth(0.04f, OpenAt, since) : Smooth(0.22f, 0.32f, shut)) * (1 - Smooth(0.02f, 0.2f, _open));
         if (d < r * 0.5f) return;
         using var geo = Metaball(Gpu.D2DFactory, c, r, dc, dr, v);
         if (geo != null) Ctx.FillGeometry(geo, C.Brush(_skin[1]));
@@ -578,11 +616,11 @@ public sealed class DoneFlight : StageScene
         using (var shape = Rounded(x, y, w, h, tl, tr, br, bl))
             Ctx.FillGeometry(shape, C.Brush(fill));
 
-        // the message, line by line, each fading in and rising 4 px, 0.08 s apart, as the bubble finishes opening:
+        // the message, line by line, each fading in and rising 4 px, 0.06 s apart, as the bubble finishes opening:
         // the session (its colour and its name, strong), then "I'm done". Clipped to the bubble while it grows.
         float since = (float)(T - _saidAt) - OpenAt;
         var ink = new Color4(0.04f, 0.04f, 0.06f, 1);
-        float Line_(int i) => Smoother((since - 0.2f - i * 0.08f) / 0.3f) * _words;
+        float Line_(int i) => Smoother((since - 0.1f - i * 0.06f) / 0.2f) * _words;
         float a1 = Line_(0), a2 = Line_(1);
         if (a1 < 0.01f) return;
         Ctx.PushAxisAlignedClip(new Rect(x, y, w, h), AntialiasMode.Aliased);

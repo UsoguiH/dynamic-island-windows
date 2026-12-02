@@ -134,7 +134,7 @@ When an agent finishes while you are looking elsewhere, Bloub **leaps out of the
 - **Click-through** everywhere except the black shape, and it **never steals focus**
 - **Auto-retract:** when a window's tabs sit under the island, it folds into a thin line. Touch the line to bring it back.
 - **Reserved bar** (optional): reserves a 40 px strip, so maximised windows start below the island
-- **Hides in fullscreen games** automatically
+- **Hides in fullscreen games** automatically, and only comes out over one to tell you a session is done
 - **One instance:** launching it again just opens the running island
 
 ## Questions

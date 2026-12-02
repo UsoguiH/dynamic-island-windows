@@ -229,6 +229,12 @@ public sealed class IslandModel
     double _modeClock;   // (ModeTime, counted exactly: the pill can stay in one mode for days)
     public float TimeScale = 1;
     public bool Hidden;
+    /// <summary>
+    /// What the host sees in front of everything: a full-screen app or game (the island hides for it), whether you are
+    /// presenting (Windows' presentation mode, a slide show: then nothing of his shows at all), and whether it is a
+    /// Direct3D full-screen game (there Windows may not let anything be drawn over it).
+    /// </summary>
+    public bool OverApp, Presenting, OverD3D;
     public bool Hovered { get; private set; }
     public float FocusLength = 25 * 60;
     public float FocusElapsed = 47;
@@ -335,10 +341,14 @@ public sealed class IslandModel
     DateTime _lastCelebration;
 
     readonly List<(Agent Agent, string Title, string Text, DateTime At)> _doneQueue = new();
+    readonly List<(Agent Agent, string Title, string Text)> _remind = new();
 
     /// <summary>
-    /// A session is done: Bloub flies out to tell you. It waits in a queue while you're using the island,
-    /// a game is fullscreen, or he's already out — and plays as soon as you're back (within 10 minutes).
+    /// A session is done: Bloub flies out to tell you. It waits in a queue while you're using the island, you are
+    /// presenting, or he's already out, and plays as soon as it can (within 10 minutes; while you present, it keeps).
+    /// A full-screen game does not make it wait: he comes out over the game. (It used to wait for you to leave the
+    /// game, and was thrown away after 10 minutes: "sometime when im in a game the done aniamtion doesnt apper to me",
+    /// 2026-11-30.)
     /// </summary>
     public void Celebrate(Agent a, string title, string text)
     {
@@ -350,13 +360,27 @@ public sealed class IslandModel
     /// <summary>Hands the next queued "done" to the host when the moment is right.</summary>
     void DeliverDone()
     {
-        _doneQueue.RemoveAll(q => q.Agent.Gone || (DateTime.Now - q.At).TotalMinutes > 10);
-        if (_doneQueue.Count == 0 || PendingCelebration != null || PendingFlight != null || Welcoming || Hidden) return;
+        bool mute = Presenting;
+        _doneQueue.RemoveAll(q => q.Agent.Gone || !mute && (DateTime.Now - q.At).TotalMinutes > 10);
+        // Told over a Direct3D full-screen game, where Windows may not have let him be drawn: once you are out of the
+        // game, the island says it once more in its own small way (its banner), one session after the other.
+        _remind.RemoveAll(q => q.Agent.Gone);
+        if (_remind.Count > 0 && !OverApp && !Hidden && !Welcoming && PendingFlight == null
+            && Mode is Mode.Dormant or Mode.Media or Mode.Focus or Mode.Split)
+        {
+            var r = _remind[0]; _remind.RemoveAt(0);
+            AgentAlert(r.Agent, r.Title, r.Text);
+            Diag.Log($"done: said again in the island for {r.Agent.Name} (it was told over a Direct3D game)");
+        }
+        if (_doneQueue.Count == 0 || PendingCelebration != null || PendingFlight != null || Welcoming || mute) return;
         bool quiet = Mode is Mode.Dormant or Mode.Media or Mode.Focus or Mode.Split && !Hovered && _outTime > 0.6f;
         if (!quiet || (DateTime.Now - _lastCelebration).TotalSeconds < 5) return;
         var (a, title, text, _) = _doneQueue[0];
         _doneQueue.RemoveAt(0);
         _lastCelebration = DateTime.Now;
+        _remind.RemoveAll(q => q.Agent == a);
+        if (OverD3D) _remind.Add((a, title, text));
+        if (OverApp) Diag.Log($"done: over a full-screen app for {a.Name} (d3d={OverD3D})");
         // he goes out to your pointer with the film's Finished look and says it in a bubble. (The older celebration, the
         // white Bloub with the tick badge, is still here: PendingCelebration, the demo word "celebrate".)
         ShowDone(a, title, text);

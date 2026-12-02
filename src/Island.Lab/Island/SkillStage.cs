@@ -449,29 +449,7 @@ public sealed class SkillStage : StageScene
     /// is black with light eyes, as the film's ball on its white page; dark, and he is white with dark eyes. (In
     /// between, he stays as he is.)
     /// </summary>
-    bool Light(Vector2 at)
-    {
-        if (ForceInk != null) return ForceInk == "black";
-        try
-        {
-            float s = Gpu.Scale; int half = (int)(WR * 1.9f * s), cx = (int)(at.X * s) + _monLeft, cy = (int)(at.Y * s) + _monTop;
-            var f = Capture.Small(new Win32.RECT { Left = cx - half, Top = cy - half, Right = cx + half, Bottom = cy + half }, 12);
-            if (f == null || f.Empty) return _lightUnder;
-            double sum = 0; int n = 0;
-            for (int y = 0; y < f.H; y++)
-                for (int x = 0; x < f.W; x++)
-                {
-                    // (in the middle of it is he himself, when the stage is not kept out of pictures)
-                    if (x > 1 && x < f.W - 2 && y > 1 && y < f.H - 2) continue;
-                    int i = (y * f.W + x) * 4;
-                    sum += (0.114 * f.Px[i] + 0.587 * f.Px[i + 1] + 0.299 * f.Px[i + 2]) / 255; n++;
-                }
-            if (n == 0) return _lightUnder;
-            double lum = sum / n;
-            return lum > 0.6 || lum >= 0.45 && _lightUnder;
-        }
-        catch (Exception ex) { Diag.Log("stage: probe: " + ex.Message); return _lightUnder; }
-    }
+    bool Light(Vector2 at) => ForceInk != null ? ForceInk == "black" : FlatBloub.LightUnder(at, WR, Gpu.Scale, _monLeft, _monTop, _lightUnder);
 
     void StepFlight(float dt)
     {
